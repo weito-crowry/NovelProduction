@@ -114,6 +114,7 @@ class TunnelDiagnosticsRunner:
             if heartbeat is not None and heartbeat.is_alive():
                 heartbeat.join(timeout=1.0)
             self._join_drainers()
+            self._close_child_pipes()
             event(
                 logger,
                 "tunnel_exit",
@@ -235,6 +236,19 @@ class TunnelDiagnosticsRunner:
             if thread.is_alive():
                 thread.join(timeout=1.0)
         self._drainers.clear()
+
+    def _close_child_pipes(self) -> None:
+        process = self._process
+        if process is None:
+            return
+        for name in ("stdout", "stderr"):
+            stream = getattr(process, name, None)
+            if stream is None:
+                continue
+            try:
+                stream.close()
+            except Exception:
+                pass
 
 
 def _safe_pid(process: Any) -> int | None:
