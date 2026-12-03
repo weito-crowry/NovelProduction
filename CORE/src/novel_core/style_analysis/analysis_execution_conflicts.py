@@ -49,7 +49,7 @@ class AnalysisExecutionConflictChecker:
         for job_type, payload_json in rows:
             try:
                 payload = json.loads(str(payload_json))
-            except (TypeError, json.JSONDecodeError):
+            except TypeError, json.JSONDecodeError:
                 continue
             if not isinstance(payload, dict):
                 continue

@@ -33,7 +33,7 @@ class DiagnosticMiddleware:
         ).decode("ascii", "ignore")
         try:
             trace_id = str(uuid.UUID(incoming))
-        except (ValueError, AttributeError):
+        except ValueError, AttributeError:
             trace_id = str(uuid.uuid4())
         request_id = str(uuid.uuid4())
         monitor = self.holder.get("monitor")

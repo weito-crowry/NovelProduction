@@ -236,14 +236,14 @@ def _raw_value(
         return None, None
     try:
         return json.loads(str(raw[0])), raw[1]
-    except (TypeError, json.JSONDecodeError):
+    except TypeError, json.JSONDecodeError:
         return None, raw[1]
 
 
 def _decode(value: object) -> object:
     try:
         return json.loads(str(value))
-    except (TypeError, json.JSONDecodeError):
+    except TypeError, json.JSONDecodeError:
         return None
 
 

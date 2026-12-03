@@ -63,7 +63,16 @@ root. For example, in PowerShell:
 
 ```powershell
 $sandboxData = Join-Path ([System.IO.Path]::GetTempPath()) "novelproduction-api-sandbox"
-uv run novel-api --data-root $sandboxData
+uv run --python 3.14 novel-api --data-root $sandboxData
+```
+
+Prepare Python 3.14 and sync each runtime directory from its locked dependencies:
+
+```powershell
+uv python install 3.14
+uv sync --directory CORE --python 3.14 --locked
+uv sync --directory API --python 3.14 --locked
+uv sync --directory MCP --python 3.14 --locked
 ```
 
 The default bind is `0.0.0.0:8765`. Host, port, and data root are configurable;

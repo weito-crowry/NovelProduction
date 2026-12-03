@@ -115,7 +115,7 @@ def _effective_axis_values(
         return ["unclear"], "inferred"
     try:
         value = json.loads(cast(str, raw_value))
-    except (TypeError, json.JSONDecodeError):
+    except TypeError, json.JSONDecodeError:
         return ["unclear"], "inferred"
     if axis in {"function", "tone"}:
         labels = value.get("labels") if isinstance(value, dict) else None

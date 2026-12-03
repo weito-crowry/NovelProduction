@@ -24,12 +24,16 @@ stdout/stderr. It launches the same binary and profile with `shell=False`:
 $tunnelClient = Join-Path $PWD "MCP\.tools\tunnel-client\tunnel-client.exe"
 $logDir = Join-Path $env:LOCALAPPDATA "NovelProduction\logs"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-uv run --directory MCP python -m novel_mcp.tunnel_diagnostics `
+uv run --python 3.14 --directory MCP python -m novel_mcp.tunnel_diagnostics `
     --profile novel-production `
     --executable $tunnelClient
 ```
 
 The default example records only the wrapper's sanitized lifecycle events.
+The wrapper's Python selection does not propagate to Tunnel's child MCP
+process. In the existing profile, configure MCP startup as
+`uv run --python 3.14 python -m novel_mcp.mcp_server`; keep its existing cwd
+and arguments unchanged.
 
 ### Optional client-native JSON log
 
@@ -44,7 +48,7 @@ including bodies and headers. Do not commit native client logs.
 
 ```powershell
 $nativeLog = Join-Path $logDir "tunnel-client-novel-production.jsonl"
-uv run --directory MCP python -m novel_mcp.tunnel_diagnostics `
+uv run --python 3.14 --directory MCP python -m novel_mcp.tunnel_diagnostics `
     --profile novel-production `
     --executable $tunnelClient `
     --client-log-file $nativeLog

@@ -551,7 +551,7 @@ async def _call_json(
         if field_name in normalized:
             try:
                 normalized[field_name] = _json_value(normalized[field_name])
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 return validation_failure(
                     project_id, f"{field_name} must contain valid JSON."
                 )
