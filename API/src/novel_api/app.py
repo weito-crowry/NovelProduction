@@ -7,6 +7,14 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from novel_api.config import ApiSettings
+from novel_api.diagnostic_middleware import DiagnosticMiddleware
+from novel_api.diagnostics import (
+    DiagnosticHolder,
+    close_logging,
+    event,
+    get_logger,
+    start_logging,
+)
 from novel_api.errors import install_exception_handlers
 from novel_api.routes import (
     canon_router,
@@ -24,6 +32,7 @@ from novel_api.routes import (
 )
 from novel_api.routes.authoring import router as authoring_router
 from novel_api.routes.views import router as views_router
+from novel_api.runtime_monitor import RuntimeMonitor, logger_log_dir
 from novel_api.static_files import install_webui_routes
 from novel_api.style_analysis.execution import execute_style_job
 from novel_api.style_analysis.job_worker import StyleAnalysisWorker
@@ -31,6 +40,7 @@ from novel_api.style_analysis.model_client import build_model_client
 
 
 def create_app(settings: ApiSettings) -> FastAPI:
+    holder: DiagnosticHolder = {}
     model_client = build_model_client(settings)
     worker = StyleAnalysisWorker(
         data_root=settings.data_root,
@@ -47,13 +57,36 @@ def create_app(settings: ApiSettings) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        worker.start()
+        instance = start_logging()
+        holder["api"] = get_logger("api", instance)
+        event(holder["api"], "api_start")
+        monitor = RuntimeMonitor(
+            holder["api"],
+            component="api",
+            log_dir=logger_log_dir(holder["api"]),
+        )
         try:
+            try:
+                if await monitor.start():
+                    holder["monitor"] = monitor
+            except Exception:
+                holder.pop("monitor", None)
+            worker.start()
             yield
         finally:
-            worker.stop()
+            try:
+                worker.stop()
+            finally:
+                try:
+                    await monitor.stop()
+                finally:
+                    event(holder["api"], "api_stop")
+                    holder.pop("monitor", None)
+                    holder.pop("api", None)
+                    close_logging(instance)
 
     app = FastAPI(lifespan=lifespan)
+    app.add_middleware(DiagnosticMiddleware, holder=holder)
     app.state.settings = settings
     app.state.style_analysis_worker = worker
     install_exception_handlers(app)

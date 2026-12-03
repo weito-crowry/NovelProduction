@@ -76,7 +76,7 @@ jobs:
         run: >-
           uv run python -c
           "from novel_mcp.mcp_server import ALL_TOOL_NAMES;
-          assert len(ALL_TOOL_NAMES) == 59, len(ALL_TOOL_NAMES)"
+          assert len(ALL_TOOL_NAMES) == 65, len(ALL_TOOL_NAMES)"
 
   invariants:
     runs-on: ubuntu-latest
@@ -101,7 +101,8 @@ jobs:
             005_structured_drafts.sql \
             006_style_analysis_foundation.sql \
             007_style_analysis_semantics.sql \
-            008_style_analysis_corpus_profile.sql)"
+            008_style_analysis_corpus_profile.sql \
+            009_style_analysis_external_agent.sql)"
           test "${actual_migrations}" = "${expected_migrations}"
           test ! -d MCP/migrations
           test "$(git rev-parse HEAD:CORE/migrations/001_initial.sql)" = \

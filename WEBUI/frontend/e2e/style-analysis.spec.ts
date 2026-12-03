@@ -52,8 +52,13 @@ test("runs the style analysis flow against the real API and worker", async ({ pa
   await expect(page.getByText("succeeded", { exact: true }).last()).toBeVisible({ timeout: 20_000 });
 
   await page.getByRole("link", { name: "Profiles" }).click();
-  await page.getByLabel("Name").first().fill("Real manual profile");
-  await page.getByRole("button", { name: "Save draft profile" }).click();
+  await expect(page.getByRole("heading", { name: "Manual profile" })).toBeVisible();
+  await page.locator("#style-profile-name").fill("Real manual profile");
+  await page.locator("#style-profile-minimum").fill("0");
+  await page.locator("#style-profile-maximum").fill("0");
+  const saveManualProfile = page.getByRole("button", { name: "Save draft profile" });
+  await expect(saveManualProfile).toBeEnabled();
+  await saveManualProfile.click();
   await expect(page.getByText("Real manual profile")).toBeVisible();
   await page.getByLabel("Name").nth(1).fill("Real corpus profile");
   const corpusValue = await page.getByLabel("Corpus").locator("option").filter({ hasText: corpusName }).getAttribute("value");
