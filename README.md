@@ -81,3 +81,7 @@ allowed; wildcard CORS is rejected.
 `data/` belongs to NovelProduction as a whole rather than to the MCP component.
 The planned SQLite database will be the canonical source of truth for story
 data; export formats such as Markdown or HTML will remain derived outputs.
+
+### API diagnostic logs (L1A)
+
+API JSONL diagnostics are written by default to `%LOCALAPPDATA%\NovelProduction\logs` as `api-<pid>-<instance>.jsonl` (UTF-8, UTC). Configure `NOVEL_LOG_DIR`, `NOVEL_LOG_LEVEL` (default `INFO`), or `NOVEL_LOG_ENABLED` (default enabled). A single running instance rotates at 10 MiB with five backups; 14-day retention and completed-instance limits are deferred to L1C. MCP trace forwarding, Tunnel diagnostics, and metrics are not implemented yet. To confirm logging, start the API and inspect the newest `api-*.jsonl` for `request_start` and `request_end` events.

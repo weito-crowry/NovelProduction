@@ -7,6 +7,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from novel_api.config import ApiSettings
+from novel_api.diagnostic_middleware import DiagnosticMiddleware
+from novel_api.diagnostics import close_logging, event, get_logger, start_logging
 from novel_api.errors import install_exception_handlers
 from novel_api.routes import (
     canon_router,
@@ -31,6 +33,7 @@ from novel_api.style_analysis.model_client import build_model_client
 
 
 def create_app(settings: ApiSettings) -> FastAPI:
+    holder = {}
     model_client = build_model_client(settings)
     worker = StyleAnalysisWorker(
         data_root=settings.data_root,
@@ -47,13 +50,22 @@ def create_app(settings: ApiSettings) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        worker.start()
+        instance = start_logging()
+        holder["api"] = get_logger("api", instance)
+        event(holder["api"], "api_start")
         try:
+            worker.start()
             yield
         finally:
-            worker.stop()
+            try:
+                worker.stop()
+            finally:
+                event(holder["api"], "api_stop")
+                holder.clear()
+                close_logging(instance)
 
     app = FastAPI(lifespan=lifespan)
+    app.add_middleware(DiagnosticMiddleware, holder=holder)
     app.state.settings = settings
     app.state.style_analysis_worker = worker
     install_exception_handlers(app)
