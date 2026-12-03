@@ -10,6 +10,7 @@ import pytest
 
 from novel_mcp.api_client import ApiClient, BackendUnavailableError
 from novel_mcp.config import McpSettings
+from novel_mcp.diagnostics import _pid_alive, _prune_logs
 from novel_mcp.mcp_server import create_server
 
 
@@ -64,15 +65,24 @@ def test_call_tool_records_success_and_domain_error(
     async def domain_tool() -> dict[str, Any]:
         return {"ok": False, "error": {"code": "NOT_FOUND", "secret": "hidden"}}
 
+    async def malformed_code_tool() -> dict[str, Any]:
+        return {"ok": False, "error": {"code": ["private"], "secret": "hidden"}}
+
     server.add_tool(success_tool, name="diagnostic_success", structured_output=True)
     server.add_tool(domain_tool, name="diagnostic_domain", structured_output=True)
+    server.add_tool(
+        malformed_code_tool, name="diagnostic_malformed", structured_output=True
+    )
 
     async def run() -> None:
         try:
             await server.call_tool("diagnostic_success", {})
             await server.call_tool("diagnostic_domain", {})
+            malformed = await server.call_tool("diagnostic_malformed", {})
+            assert malformed.structured_content["error"]["code"] == ["private"]
             with pytest.raises(Exception):  # noqa: B017
                 await server.call_tool("private-unknown-tool", {})
+            await server.aclose()
         finally:
             await server.aclose()
 
@@ -86,7 +96,58 @@ def test_call_tool_records_success_and_domain_error(
     )
     assert any(row.get("error_code") == "NOT_FOUND" for row in rows)
     assert any(row.get("tool") == "unknown" for row in rows)
+    assert any(row["event"] == "mcp_stop" and row["phase"] == "closing" for row in rows)
+    assert sum(row["event"] == "mcp_stop" for row in rows) == 1
     assert "hidden" not in logs
+
+
+def test_mcp_tool_http_trace_ids_match_and_are_isolated_concurrently(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("NOVEL_LOG_DIR", str(tmp_path))
+    marker = "trace-secret-bd73"
+    headers: list[str] = []
+
+    async def transport(request: httpx.Request) -> httpx.Response:
+        headers.append(request.headers["X-Novel-Trace-Id"])
+        return httpx.Response(200, json={"ok": True})
+
+    server = create_server(
+        McpSettings(api_url="http://api.test"),
+        transport=httpx.MockTransport(transport),
+    )
+
+    async def trace_probe() -> dict[str, Any]:
+        return await server._api_client.request_json(
+            "GET", "/safe", params={"private": marker}
+        )
+
+    server.add_tool(trace_probe, name="trace_probe", structured_output=True)
+
+    async def run() -> None:
+        try:
+            await asyncio.gather(
+                server.call_tool("trace_probe", {}),
+                server.call_tool("trace_probe", {}),
+            )
+        finally:
+            await server.aclose()
+
+    asyncio.run(run())
+    assert len(headers) == 2 and len(set(headers)) == 2
+    logs = "".join(
+        path.read_text(encoding="utf-8") for path in tmp_path.glob("mcp-*.jsonl")
+    )
+    rows = [json.loads(line) for line in logs.splitlines()]
+    for trace_id in headers:
+        related = [row for row in rows if row.get("trace_id") == trace_id]
+        assert {row["event"] for row in related} >= {
+            "tool_start",
+            "http_start",
+            "http_end",
+            "tool_end",
+        }
+    assert marker not in logs
 
 
 def test_disabled_mcp_logging(tmp_path: Path, monkeypatch: Any) -> None:
@@ -100,3 +161,35 @@ def test_disabled_mcp_logging(tmp_path: Path, monkeypatch: Any) -> None:
     finally:
         close_logging(instance)
     assert not list(tmp_path.glob("*.jsonl"))
+
+
+def test_mcp_retention_prunes_old_rotation_and_preserves_live_group(
+    tmp_path: Path,
+) -> None:
+    import os
+
+    now = 2_000_000_000.0
+    old = now - 15 * 24 * 60 * 60
+    expired = []
+    for suffix in ("", ".1", ".5"):
+        path = tmp_path / f"mcp-81001-{'a' * 32}.jsonl{suffix}"
+        path.write_text("{}\n", encoding="utf-8")
+        os.utime(path, (old, old))
+        expired.append(path)
+    live = tmp_path / f"mcp-81002-{'b' * 32}.jsonl"
+    live.write_text("{}\n", encoding="utf-8")
+    os.utime(live, (old, old))
+    unrelated = tmp_path / f"api-81003-{'c' * 32}.jsonl"
+    unrelated.write_text("keep", encoding="utf-8")
+
+    _prune_logs(
+        tmp_path,
+        current_pid=81003,
+        now=now,
+        pid_alive=lambda pid: pid == 81002,
+    )
+
+    assert all(not path.exists() for path in expired)
+    assert live.exists() and unrelated.exists()
+    assert _pid_alive(os.getpid())
+    assert not _pid_alive(2**30)

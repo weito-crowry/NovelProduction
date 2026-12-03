@@ -51,10 +51,10 @@ class NovelMCPServer(MCPServer):
 
     async def aclose(self) -> None:
         if not self._closed:
+            event(self._diagnostic_logger, "mcp_stop", phase="closing")
             try:
                 await self._api_client.aclose()
             finally:
-                event(self._diagnostic_logger, "mcp_stop")
                 self._closed = True
 
     async def call_tool(
@@ -93,7 +93,11 @@ class NovelMCPServer(MCPServer):
                 }
                 outcome.update(
                     result="domain_error",
-                    error_code=code if code in known_codes else "UNKNOWN",
+                    error_code=(
+                        code
+                        if isinstance(code, str) and code in known_codes
+                        else "UNKNOWN"
+                    ),
                 )
             return result
         except asyncio.CancelledError:

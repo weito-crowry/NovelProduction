@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sys
+import time
 import uuid
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -14,6 +16,12 @@ from typing import Any
 TRACE_ID: ContextVar[str | None] = ContextVar("novel_trace_id", default=None)
 _WARNED = False
 _LOGGERS: list[logging.Logger] = []
+_LOG_PATTERN = re.compile(
+    r"^(?P<component>mcp)-(?P<pid>[1-9][0-9]*)-"
+    r"(?P<instance>[0-9a-f]{32})\.jsonl(?P<backup>\.[1-5])?$"
+)
+_RETENTION_SECONDS = 14 * 24 * 60 * 60
+_MAX_FINISHED_GROUPS = 20
 
 
 class SafeRotatingHandler(RotatingFileHandler):
@@ -52,6 +60,89 @@ def _warn_once() -> None:
             pass
 
 
+def _pid_alive(pid: int) -> bool:
+    if pid == os.getpid():
+        return True
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, wintypes.LPDWORD)
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return ctypes.get_last_error() != 87
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value == 259
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
+    return True
+
+
+def _prune_logs(
+    folder: Path,
+    *,
+    component: str = "mcp",
+    current_pid: int | None = None,
+    now: float | None = None,
+    pid_alive: Any = _pid_alive,
+    warn: Any = _warn_once,
+) -> None:
+    current_pid = os.getpid() if current_pid is None else current_pid
+    now = time.time() if now is None else now
+    groups: dict[tuple[int, str], list[Path]] = {}
+    for path in folder.iterdir():
+        match = _LOG_PATTERN.fullmatch(path.name)
+        if match is None or match.group("component") != component:
+            continue
+        groups.setdefault(
+            (int(match.group("pid")), match.group("instance")), []
+        ).append(path)
+
+    finished: list[tuple[float, tuple[int, str], list[Path]]] = []
+    for key, paths in groups.items():
+        if key[0] == current_pid:
+            continue
+        try:
+            if any(path.is_symlink() or not path.is_file() for path in paths):
+                continue
+            latest = max(path.stat().st_mtime for path in paths)
+        except OSError:
+            continue
+        try:
+            if pid_alive(key[0]):
+                continue
+        except Exception:
+            continue
+        finished.append((latest, key, paths))
+
+    finished.sort(key=lambda item: item[0], reverse=True)
+    for index, (latest, _key, paths) in enumerate(finished):
+        if now - latest <= _RETENTION_SECONDS and index < _MAX_FINISHED_GROUPS:
+            continue
+        for path in paths:
+            try:
+                path.unlink()
+            except OSError:
+                warn()
+
+
 def start_logging() -> tuple[str, logging.Logger]:
     instance = uuid.uuid4().hex
     logger = logging.getLogger(f"novelproduction.{instance}.mcp")
@@ -83,6 +174,7 @@ def start_logging() -> tuple[str, logging.Logger]:
                 / "logs"
             ).expanduser()
             folder.mkdir(parents=True, exist_ok=True)
+            _prune_logs(folder, component="mcp")
             handler = SafeRotatingHandler(
                 folder / f"mcp-{os.getpid()}-{instance}.jsonl",
                 maxBytes=10 * 1024 * 1024,
