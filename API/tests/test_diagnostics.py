@@ -215,6 +215,7 @@ def test_api_runtime_monitor_heartbeat_inflight_prune_and_stop(
     heartbeats = [row for row in rows if row["event"] == "heartbeat"]
     assert len(heartbeats) >= 2
     assert any(row["inflight_count"] == 1 for row in heartbeats)
+    assert any(row["request_inflight_count"] == 1 for row in heartbeats)
     assert any(row["oldest_inflight_age_seconds"] is not None for row in heartbeats)
     assert any(row["loop_stalled"] is True for row in heartbeats)
     assert all(

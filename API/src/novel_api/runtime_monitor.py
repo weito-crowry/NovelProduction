@@ -56,7 +56,7 @@ def _process_metrics() -> dict[str, int | None]:
         try:
             from ctypes import wintypes
 
-            count = wintypes.DWORD()
+            handle_count = wintypes.DWORD()
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
             kernel32.GetCurrentProcess.restype = wintypes.HANDLE
             kernel32.GetProcessHandleCount.argtypes = (
@@ -65,9 +65,9 @@ def _process_metrics() -> dict[str, int | None]:
             )
             kernel32.GetProcessHandleCount.restype = wintypes.BOOL
             if kernel32.GetProcessHandleCount(
-                kernel32.GetCurrentProcess(), ctypes.byref(count)
+                kernel32.GetCurrentProcess(), ctypes.byref(handle_count)
             ):
-                values["handle_count"] = int(count.value)
+                values["handle_count"] = int(handle_count.value)
         except Exception:
             pass
         try:
@@ -107,13 +107,13 @@ def _process_metrics() -> dict[str, int | None]:
                 try:
                     entry = ThreadEntry32()
                     entry.dwSize = ctypes.sizeof(entry)
-                    count = 0
+                    thread_total = 0
                     found = kernel32.Thread32First(snapshot, ctypes.byref(entry))
                     while found:
                         if entry.th32OwnerProcessID == os.getpid():
-                            count += 1
+                            thread_total += 1
                         found = kernel32.Thread32Next(snapshot, ctypes.byref(entry))
-                    values["thread_count"] = count
+                    values["thread_count"] = thread_total
                 finally:
                     kernel32.CloseHandle(snapshot)
         except Exception:
@@ -121,7 +121,9 @@ def _process_metrics() -> dict[str, int | None]:
     else:
         try:
             pages = int(Path("/proc/self/statm").read_text().split()[1])
-            values["rss_bytes"] = pages * os.sysconf("SC_PAGE_SIZE")
+            get_page_size = getattr(os, "sysconf", None)
+            if callable(get_page_size):
+                values["rss_bytes"] = pages * int(get_page_size("SC_PAGE_SIZE"))
         except Exception:
             pass
         try:
@@ -158,7 +160,7 @@ class RuntimeMonitor:
         self._prune = prune
         self._process_metrics = process_metrics
         self._lock = Lock()
-        self._inflight: dict[str, float] = {}
+        self._inflight: dict[str, tuple[float, str]] = {}
         self._last_progress: float | None = None
         self._started_at = 0.0
         self._loop_task: asyncio.Task[None] | None = None
@@ -233,10 +235,12 @@ class RuntimeMonitor:
         if thread is None or not thread.is_alive():
             self._thread = None
 
-    def begin(self, request_id: str | None = None) -> str:
+    def begin(self, request_id: str | None = None, *, kind: str = "request") -> str:
+        if kind not in {"request", "tool", "http"}:
+            raise ValueError("unsupported inflight kind")
         key = request_id or str(uuid4())
         with self._lock:
-            self._inflight[key] = time.monotonic()
+            self._inflight[key] = (time.monotonic(), kind)
         return key
 
     def finish(self, request_id: str) -> None:
@@ -247,7 +251,17 @@ class RuntimeMonitor:
         now = time.monotonic()
         with self._lock:
             count = len(self._inflight)
-            oldest = min(self._inflight.values(), default=None)
+            by_kind = {
+                kind: [
+                    started
+                    for started, entry_kind in self._inflight.values()
+                    if entry_kind == kind
+                ]
+                for kind in ("request", "tool", "http")
+            }
+            oldest = min(
+                (started for started, _kind in self._inflight.values()), default=None
+            )
             progress = self._last_progress
         age = None if progress is None else max(0.0, now - progress)
         try:
@@ -263,9 +277,19 @@ class RuntimeMonitor:
             "oldest_inflight_age_seconds": (
                 None if oldest is None else round(max(0.0, now - oldest), 3)
             ),
+            "request_inflight_count": len(by_kind["request"]),
+            "oldest_request_age_seconds": self._oldest_age(by_kind["request"], now),
+            "tool_inflight_count": len(by_kind["tool"]),
+            "oldest_tool_age_seconds": self._oldest_age(by_kind["tool"], now),
+            "http_inflight_count": len(by_kind["http"]),
+            "oldest_http_age_seconds": self._oldest_age(by_kind["http"], now),
             "event_loop_progress_age_seconds": None if age is None else round(age, 3),
             "loop_stalled": None if age is None else age > self.stall_threshold,
         }
+
+    @staticmethod
+    def _oldest_age(started: list[float], now: float) -> float | None:
+        return None if not started else round(max(0.0, now - min(started)), 3)
 
     def _monitor_loop(self) -> None:
         prune_at = time.monotonic() + self.prune_interval

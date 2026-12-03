@@ -107,9 +107,11 @@ def test_mcp_tool_http_trace_ids_match_and_are_isolated_concurrently(
     monkeypatch.setenv("NOVEL_LOG_DIR", str(tmp_path))
     marker = "trace-secret-bd73"
     headers: list[str] = []
+    inflight_snapshots: list[dict[str, Any]] = []
 
     async def transport(request: httpx.Request) -> httpx.Response:
         headers.append(request.headers["X-Novel-Trace-Id"])
+        inflight_snapshots.append(server._monitor._snapshot())
         return httpx.Response(200, json={"ok": True})
 
     server = create_server(
@@ -135,6 +137,13 @@ def test_mcp_tool_http_trace_ids_match_and_are_isolated_concurrently(
 
     asyncio.run(run())
     assert len(headers) == 2 and len(set(headers)) == 2
+    assert all(
+        snapshot["inflight_count"] == 2
+        and snapshot["tool_inflight_count"] == 1
+        and snapshot["http_inflight_count"] == 1
+        for snapshot in inflight_snapshots
+    )
+    assert server._monitor._snapshot()["inflight_count"] == 0
     logs = "".join(
         path.read_text(encoding="utf-8") for path in tmp_path.glob("mcp-*.jsonl")
     )

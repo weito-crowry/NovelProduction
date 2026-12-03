@@ -78,7 +78,7 @@ class ApiClient:
     ) -> Any:
         trace_id = TRACE_ID.get() or str(uuid4())
         token = TRACE_ID.set(trace_id)
-        inflight_id = self.monitor.begin() if self.monitor.enabled else None
+        inflight_id = self.monitor.begin(kind="http") if self.monitor.enabled else None
         started = time.monotonic()
         safe_method = (
             method.upper()

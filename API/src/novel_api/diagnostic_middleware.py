@@ -38,7 +38,7 @@ class DiagnosticMiddleware:
         request_id = str(uuid.uuid4())
         monitor = self.holder.get("monitor")
         if monitor is not None:
-            monitor.begin(request_id)
+            monitor.begin(request_id, kind="request")
         method_raw = scope.get("method", "")
         method = (
             method_raw

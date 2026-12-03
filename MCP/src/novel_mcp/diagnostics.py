@@ -17,7 +17,7 @@ TRACE_ID: ContextVar[str | None] = ContextVar("novel_trace_id", default=None)
 _WARNED = False
 _LOGGERS: list[logging.Logger] = []
 _LOG_PATTERN = re.compile(
-    r"^(?P<component>mcp)-(?P<pid>[1-9][0-9]*)-"
+    r"^(?P<component>mcp|tunnel)-(?P<pid>[1-9][0-9]*)-"
     r"(?P<instance>[0-9a-f]{32})\.jsonl(?P<backup>\.[1-5])?$"
 )
 _RETENTION_SECONDS = 14 * 24 * 60 * 60
@@ -30,16 +30,17 @@ class SafeRotatingHandler(RotatingFileHandler):
 
 
 class JsonFormatter(logging.Formatter):
-    def __init__(self, instance: str) -> None:
+    def __init__(self, instance: str, component: str = "mcp") -> None:
         super().__init__()
         self.instance = instance
+        self.component = component
 
     def format(self, record: logging.LogRecord) -> str:
         row: dict[str, Any] = {
             "timestamp": datetime.now(UTC)
             .isoformat(timespec="milliseconds")
             .replace("+00:00", "Z"),
-            "component": "mcp",
+            "component": self.component,
             "event": str(record.msg),
             "level": record.levelname.lower(),
             "pid": os.getpid(),
@@ -143,9 +144,11 @@ def _prune_logs(
                 warn()
 
 
-def start_logging() -> tuple[str, logging.Logger]:
+def start_logging(component: str = "mcp") -> tuple[str, logging.Logger]:
+    if component not in {"mcp", "tunnel"}:
+        raise ValueError("unsupported diagnostic component")
     instance = uuid.uuid4().hex
-    logger = logging.getLogger(f"novelproduction.{instance}.mcp")
+    logger = logging.getLogger(f"novelproduction.{instance}.{component}")
     try:
         level = getattr(logging, os.getenv("NOVEL_LOG_LEVEL", "INFO").upper())
         if not isinstance(level, int):
@@ -175,16 +178,16 @@ def start_logging() -> tuple[str, logging.Logger]:
             ).expanduser()
             folder.mkdir(parents=True, exist_ok=True)
             try:
-                _prune_logs(folder, component="mcp")
+                _prune_logs(folder, component=component)
             except Exception:
                 _warn_once()
             handler = SafeRotatingHandler(
-                folder / f"mcp-{os.getpid()}-{instance}.jsonl",
+                folder / f"{component}-{os.getpid()}-{instance}.jsonl",
                 maxBytes=10 * 1024 * 1024,
                 backupCount=5,
                 encoding="utf-8",
             )
-            handler.setFormatter(JsonFormatter(instance))
+            handler.setFormatter(JsonFormatter(instance, component))
             logger.addHandler(handler)
         except Exception:
             _warn_once()

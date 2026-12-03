@@ -77,7 +77,7 @@ class NovelMCPServer(MCPServer):
         started = time.monotonic()
         registered_names = self.tool_names()
         safe_tool_name = name if name in registered_names else "unknown"
-        monitor_id = self._monitor.begin() if self._monitor.enabled else None
+        monitor_id = self._monitor.begin(kind="tool") if self._monitor.enabled else None
         self._diagnostic_inflight = getattr(self, "_diagnostic_inflight", 0) + 1
         event(
             self._diagnostic_logger,
