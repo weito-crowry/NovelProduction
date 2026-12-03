@@ -24,20 +24,31 @@ stdout/stderr. It launches the same binary and profile with `shell=False`:
 $tunnelClient = Join-Path $PWD "MCP\.tools\tunnel-client\tunnel-client.exe"
 $logDir = Join-Path $env:LOCALAPPDATA "NovelProduction\logs"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+uv run --directory MCP python -m novel_mcp.tunnel_diagnostics `
+    --profile novel-production `
+    --executable $tunnelClient
+```
+
+The default example records only the wrapper's sanitized lifecycle events.
+
+### Optional client-native JSON log
+
+The existing `--client-log-file` option is an explicit opt-in. It passes
+`--log.file <path> --log.format json` to the installed v0.0.9 client. The native
+client log's redaction has not been verified. It is outside the wrapper's
+sanitization and is not covered by any non-recording guarantee or size/retention
+limit; choose a restricted location and manage its size and deletion separately.
+Never set `--log.http-raw-unsafe`:
+the client's help says that option writes full HTTP requests and responses,
+including bodies and headers. Do not commit native client logs.
+
+```powershell
 $nativeLog = Join-Path $logDir "tunnel-client-novel-production.jsonl"
 uv run --directory MCP python -m novel_mcp.tunnel_diagnostics `
     --profile novel-production `
     --executable $tunnelClient `
     --client-log-file $nativeLog
 ```
-
-`--client-log-file` passes `--log.file <path> --log.format json` to the
-installed v0.0.9 client. Do not set `--log.http-raw-unsafe`: its help says that
-option logs full raw HTTP requests and responses, including bodies and headers.
-The native client log is separate from the wrapper's sanitized file. Its event
-redaction has not been independently verified; protect it as operational data
-and do not commit it. To keep only the wrapper's sanitized lifecycle events,
-omit `--client-log-file`.
 
 Ctrl+C reaches the child normally. If it remains alive, the wrapper waits five
 seconds, then terminates and, if necessary, kills only the child it started. It

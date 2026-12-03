@@ -11,7 +11,11 @@ from typing import Any
 import pytest
 
 from novel_mcp.diagnostics import _prune_logs, close_logging, start_logging
-from novel_mcp.tunnel_diagnostics import TunnelDiagnosticsRunner
+from novel_mcp.tunnel_diagnostics import (
+    TunnelDiagnosticsRunner,
+    main,
+    parser,
+)
 
 
 def test_tunnel_wrapper_drains_both_streams_and_discards_raw_output(
@@ -44,11 +48,9 @@ def test_tunnel_wrapper_drains_both_streams_and_discards_raw_output(
         client_log_file=client_log_file,
         executable_prefix=(str(fixture),),
         heartbeat_interval=0.02,
-        process_metrics=lambda _pid: {
-            "rss_bytes": None,
-            "handle_count": None,
-            "thread_count": None,
-        },
+        process_metrics=lambda _pid: (_ for _ in ()).throw(OSError()),
+        prune=lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError()),
+        prune_interval=0,
     )
 
     assert runner.run() == 7
@@ -61,6 +63,9 @@ def test_tunnel_wrapper_drains_both_streams_and_discards_raw_output(
     assert any(
         row["event"] == "heartbeat"
         and row["child_alive"] is True
+        and row["child_rss_bytes"] is None
+        and row["child_handle_count"] is None
+        and row["child_thread_count"] is None
         and row["stdout_bytes_discarded"] > 0
         and row["stderr_bytes_discarded"] > 0
         for row in rows
@@ -179,3 +184,110 @@ def test_tunnel_logging_component_is_allowlisted(
     monkeypatch.setenv("NOVEL_LOG_ENABLED", "true")
     with pytest.raises(ValueError):
         start_logging("private-path")
+
+
+def test_tunnel_launch_failure_records_safe_exit_127(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("NOVEL_LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("NOVEL_LOG_ENABLED", "true")
+
+    def fail_to_spawn(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError("private executable path")
+
+    runner = TunnelDiagnosticsRunner(
+        "missing-client.exe", "private-profile", popen_factory=fail_to_spawn
+    )
+
+    assert runner.run() == 127
+    rows = [
+        json.loads(line)
+        for path in tmp_path.glob("tunnel-*.jsonl")
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert [row["event"] for row in rows] == ["tunnel_start", "tunnel_exit"]
+    assert rows[-1]["exit_code"] == 127
+    assert "private" not in json.dumps(rows)
+
+
+def test_tunnel_interrupt_kills_after_two_finite_timeouts(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("NOVEL_LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("NOVEL_LOG_ENABLED", "false")
+
+    class Child:
+        pid = 99123
+        stdout = io.BytesIO()
+        stderr = io.BytesIO()
+
+        def __init__(self) -> None:
+            self.terminated = False
+            self.killed = False
+
+        def wait(self, timeout: float | None = None) -> int:
+            if timeout is None:
+                raise KeyboardInterrupt
+            if self.killed:
+                raise OSError("private wait failure")
+            raise subprocess.TimeoutExpired("owned-child", timeout)
+
+        def poll(self) -> int | None:
+            return -9 if self.killed else None
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def kill(self) -> None:
+            self.killed = True
+
+    child = Child()
+    runner = TunnelDiagnosticsRunner(
+        "client.exe",
+        "profile",
+        popen_factory=lambda *_args, **_kwargs: child,
+    )
+
+    assert runner.run() == 130
+    assert child.terminated and child.killed
+
+
+def test_tunnel_cli_parser_and_main_forward_safe_options(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("TUNNEL_CLIENT_EXE", "configured-client.exe")
+    parsed = parser().parse_args(["--profile", "novel-production"])
+    assert parsed.executable == "configured-client.exe"
+    assert parsed.client_log_file is None
+
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    class FakeRunner:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            calls.append((args, kwargs))
+
+        def run(self) -> int:
+            return 23
+
+    monkeypatch.setattr(
+        "novel_mcp.tunnel_diagnostics.TunnelDiagnosticsRunner", FakeRunner
+    )
+    assert (
+        main(
+            [
+                "--profile",
+                "novel-production",
+                "--executable",
+                "explicit-client.exe",
+                "--client-log-file",
+                str(tmp_path / "native.jsonl"),
+            ]
+        )
+        == 23
+    )
+    assert calls == [
+        (
+            ("explicit-client.exe", "novel-production"),
+            {"client_log_file": tmp_path / "native.jsonl"},
+        )
+    ]

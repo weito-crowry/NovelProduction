@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import os
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 import httpx
 import pytest
 
+import novel_mcp.diagnostics as diagnostics
+import novel_mcp.runtime_monitor as runtime_monitor
 from novel_mcp.api_client import ApiClient, BackendUnavailableError
 from novel_mcp.config import McpSettings
 from novel_mcp.diagnostics import _pid_alive, _prune_logs
@@ -307,3 +312,163 @@ def test_mcp_tool_cancellation_clears_monitor_inflight(
         json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()
     ]
     assert any(row["event"] == "tool_end" and row["result"] == "cancel" for row in rows)
+
+
+def test_invalid_log_level_falls_back_to_info_and_warns(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    monkeypatch.setenv("NOVEL_LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("NOVEL_LOG_LEVEL", "NOT_A_LEVEL")
+    monkeypatch.setattr(diagnostics, "_WARNED", False)
+
+    instance, logger = diagnostics.start_logging()
+    try:
+        assert logger.level == logging.INFO
+        diagnostics.event(logger, "fallback")
+    finally:
+        diagnostics.close_logging(instance)
+
+    assert "diagnostics unavailable" in capsys.readouterr().err
+    rows = [
+        json.loads(line)
+        for path in tmp_path.glob("mcp-*.jsonl")
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert any(row["event"] == "fallback" for row in rows)
+
+
+def test_logging_directory_failure_uses_null_handler(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    not_a_directory = tmp_path / "file"
+    not_a_directory.write_text("occupied", encoding="utf-8")
+    monkeypatch.setenv("NOVEL_LOG_DIR", str(not_a_directory))
+    monkeypatch.setattr(diagnostics, "_WARNED", False)
+
+    instance, logger = diagnostics.start_logging()
+    try:
+        assert len(logger.handlers) == 1
+        assert isinstance(logger.handlers[0], logging.NullHandler)
+        diagnostics.event(logger, "discarded")
+    finally:
+        diagnostics.close_logging(instance)
+
+    assert "diagnostics unavailable" in capsys.readouterr().err
+    assert not list(tmp_path.glob("*.jsonl"))
+
+
+def test_warning_write_failure_is_ignored(monkeypatch: Any) -> None:
+    class BrokenStderr:
+        def write(self, _text: str) -> None:
+            raise OSError("private stderr detail")
+
+    monkeypatch.setattr(diagnostics, "_WARNED", False)
+    monkeypatch.setattr(diagnostics.sys, "stderr", BrokenStderr())
+
+    diagnostics._warn_once()
+    diagnostics._warn_once()
+
+    assert diagnostics._WARNED
+
+
+def test_pid_permission_and_unknown_errors_are_treated_as_alive(
+    monkeypatch: Any,
+) -> None:
+    monkeypatch.setattr(diagnostics.sys, "platform", "linux")
+
+    def deny(_pid: int, _signal: int) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr(diagnostics.os, "kill", deny)
+    assert _pid_alive(91001)
+
+    def unknown(_pid: int, _signal: int) -> None:
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(diagnostics.os, "kill", unknown)
+    assert _pid_alive(91002)
+
+
+def test_retention_keeps_newest_twenty_and_continues_after_unlink_failure(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    now = 2_000_000_000.0
+    groups: list[Path] = []
+    for index in range(1, 23):
+        path = tmp_path / f"mcp-{92000 + index}-{'a' * 32}.jsonl"
+        path.write_text("{}\n", encoding="utf-8")
+        os.utime(path, (now - index, now - index))
+        groups.append(path)
+    original_unlink = Path.unlink
+    warnings: list[str] = []
+
+    def unlink(path: Path, *args: Any, **kwargs: Any) -> None:
+        if path == groups[-1]:
+            raise OSError("private delete failure")
+        original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    _prune_logs(
+        tmp_path,
+        now=now,
+        current_pid=99999,
+        pid_alive=lambda _pid: False,
+        warn=lambda: warnings.append("warned"),
+    )
+
+    assert all(path.exists() for path in groups[:20])
+    assert not groups[20].exists()
+    assert groups[21].exists()
+    assert warnings == ["warned"]
+
+
+def test_runtime_snapshot_keeps_metrics_failure_null_and_validates_kind(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("NOVEL_LOG_DIR", str(tmp_path))
+    server = create_server(McpSettings(api_url="http://api.test"))
+    server._monitor._started_at = monotonic()
+
+    def fail_metrics() -> dict[str, int | None]:
+        raise OSError("private metrics failure")
+
+    server._monitor._process_metrics = fail_metrics
+    request_id = server._monitor.begin(kind="tool")
+    try:
+        with pytest.raises(ValueError, match="unsupported inflight kind"):
+            server._monitor.begin(kind="secret")
+        snapshot = server._monitor._snapshot()
+        assert snapshot["rss_bytes"] is None
+        assert snapshot["handle_count"] is None
+        assert snapshot["thread_count"] is None
+        assert snapshot["inflight_count"] == 1
+        assert snapshot["tool_inflight_count"] == 1
+    finally:
+        server._monitor.finish(request_id)
+        asyncio.run(server.aclose())
+
+    assert server._monitor._snapshot()["inflight_count"] == 0
+
+
+def test_runtime_monitor_thread_start_failure_cleans_up_task(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("NOVEL_LOG_DIR", str(tmp_path))
+    server = create_server(McpSettings(api_url="http://api.test"))
+
+    class FailingThread:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        def start(self) -> None:
+            raise RuntimeError("private thread startup failure")
+
+    monkeypatch.setattr(runtime_monitor, "Thread", FailingThread)
+
+    async def run() -> None:
+        assert not await server.start_monitor()
+        assert server._monitor._thread is None
+        assert server._monitor._loop_task is None
+        await server.aclose()
+
+    asyncio.run(run())
