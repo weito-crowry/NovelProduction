@@ -193,3 +193,108 @@ def test_mcp_retention_prunes_old_rotation_and_preserves_live_group(
     assert live.exists() and unrelated.exists()
     assert _pid_alive(os.getpid())
     assert not _pid_alive(2**30)
+
+
+def test_mcp_server_monitor_lifecycle_and_heartbeat(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("NOVEL_LOG_DIR", str(tmp_path))
+    server = create_server(McpSettings(api_url="http://api.test"))
+    server._monitor.interval = 0.01
+    server._monitor.progress_interval = 0.005
+    server._monitor.prune_interval = 0.02
+    server._monitor._process_metrics = lambda: {
+        "rss_bytes": 123,
+        "handle_count": 4,
+        "thread_count": 2,
+    }
+    prune_calls: list[Path] = []
+
+    def fail_prune(folder: Path, **_: Any) -> None:
+        prune_calls.append(folder)
+        raise OSError("private prune failure")
+
+    server._monitor._prune = fail_prune
+    log_path = Path(server._diagnostic_logger.handlers[0].baseFilename)
+
+    async def run() -> None:
+        assert await server.start_monitor()
+        thread = server._monitor._thread
+        await asyncio.sleep(0.065)
+        await server.aclose()
+        await server.aclose()
+        assert thread is not None and not thread.is_alive()
+
+    asyncio.run(run())
+    rows = [
+        json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert sum(row["event"] == "heartbeat" for row in rows) >= 2
+    assert prune_calls
+    assert sum(row["event"] == "mcp_stop" for row in rows) == 1
+    assert not any(
+        thread.name == "novel-mcp-diagnostic-monitor"
+        for thread in __import__("threading").enumerate()
+    )
+
+
+def test_mcp_server_monitor_is_disabled_with_logging(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("NOVEL_LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("NOVEL_LOG_ENABLED", "false")
+    server = create_server(McpSettings(api_url="http://api.test"))
+    try:
+        assert not asyncio.run(server.start_monitor())
+        assert server._monitor._thread is None
+    finally:
+        asyncio.run(server.aclose())
+
+
+def test_mcp_startup_prune_failure_keeps_file_logging(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import novel_mcp.diagnostics as diagnostics
+
+    monkeypatch.setenv("NOVEL_LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        diagnostics,
+        "_prune_logs",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError()),
+    )
+    instance, logger = diagnostics.start_logging()
+    diagnostics.event(logger, "test")
+    diagnostics.close_logging(instance)
+    assert list(tmp_path.glob("mcp-*.jsonl"))
+
+
+def test_mcp_tool_cancellation_clears_monitor_inflight(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("NOVEL_LOG_DIR", str(tmp_path))
+    server = create_server(McpSettings(api_url="http://api.test"))
+    server._monitor.interval = 0.01
+
+    async def wait_tool() -> dict[str, bool]:
+        await asyncio.Event().wait()
+        return {"ok": True}
+
+    server.add_tool(wait_tool, name="wait_tool", structured_output=True)
+    log_path = Path(server._diagnostic_logger.handlers[0].baseFilename)
+
+    async def run() -> None:
+        assert await server.start_monitor()
+        call = asyncio.create_task(server.call_tool("wait_tool", {}))
+        await asyncio.sleep(0.02)
+        assert server._monitor._snapshot()["inflight_count"] > 0
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        assert server._monitor._snapshot()["inflight_count"] == 0
+        await server.aclose()
+
+    asyncio.run(run())
+    rows = [
+        json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert any(row["event"] == "tool_end" and row["result"] == "cancel" for row in rows)

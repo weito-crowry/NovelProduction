@@ -174,7 +174,10 @@ def start_logging() -> tuple[str, logging.Logger]:
                 / "logs"
             ).expanduser()
             folder.mkdir(parents=True, exist_ok=True)
-            _prune_logs(folder, component="mcp")
+            try:
+                _prune_logs(folder, component="mcp")
+            except Exception:
+                _warn_once()
             handler = SafeRotatingHandler(
                 folder / f"mcp-{os.getpid()}-{instance}.jsonl",
                 maxBytes=10 * 1024 * 1024,

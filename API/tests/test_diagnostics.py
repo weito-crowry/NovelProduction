@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import os
+import time
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -11,6 +14,7 @@ from fastapi.testclient import TestClient
 from novel_api.app import create_app
 from novel_api.config import ApiSettings
 from novel_api.diagnostics import SafeRotatingHandler, _pid_alive, _prune_logs
+from novel_api.runtime_monitor import RuntimeMonitor, _process_metrics
 
 
 def _read_events(folder: Path) -> list[dict[str, Any]]:
@@ -155,3 +159,147 @@ def test_api_retention_caps_finished_groups_and_continues_delete_errors(
     assert len(remaining) == 21
     assert failed.exists()
     assert warnings
+
+
+def test_api_runtime_monitor_heartbeat_inflight_prune_and_stop(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("NOVEL_LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("NOVEL_LOG_ENABLED", "true")
+    from novel_api.diagnostics import close_logging, get_logger, start_logging
+
+    instance = start_logging()
+    logger = get_logger("api", instance)
+    prune_calls: list[Path] = []
+
+    def prune(folder: Path, **_: Any) -> None:
+        prune_calls.append(folder)
+        raise OSError("private prune failure")
+
+    monitor = RuntimeMonitor(
+        logger,
+        component="api",
+        log_dir=tmp_path,
+        interval=0.02,
+        progress_interval=0.01,
+        stall_threshold=0.01,
+        prune_interval=0.03,
+        prune=prune,
+        process_metrics=lambda: {
+            "rss_bytes": 1234,
+            "handle_count": 12,
+            "thread_count": 7,
+        },
+    )
+
+    async def run() -> None:
+        assert await monitor.start()
+        thread = monitor._thread
+        request_id = monitor.begin()
+        time.sleep(0.07)
+        await asyncio.sleep(0.025)
+        monitor.finish(request_id)
+        await monitor.stop()
+        await monitor.stop()
+        assert thread is not None and not thread.is_alive()
+
+    try:
+        asyncio.run(run())
+    finally:
+        close_logging(instance)
+    rows = [
+        json.loads(line)
+        for path in tmp_path.glob("api-*.jsonl")
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+    heartbeats = [row for row in rows if row["event"] == "heartbeat"]
+    assert len(heartbeats) >= 2
+    assert any(row["inflight_count"] == 1 for row in heartbeats)
+    assert any(row["oldest_inflight_age_seconds"] is not None for row in heartbeats)
+    assert any(row["loop_stalled"] is True for row in heartbeats)
+    assert all(
+        row["rss_bytes"] == 1234 and row["handle_count"] == 12 for row in heartbeats
+    )
+    assert prune_calls
+    assert not any(
+        t.name == "novel-api-diagnostic-monitor"
+        for t in __import__("threading").enumerate()
+    )
+
+
+def test_api_runtime_monitor_disabled_and_windows_process_metrics(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("NOVEL_LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("NOVEL_LOG_ENABLED", "false")
+    from novel_api.diagnostics import close_logging, get_logger, start_logging
+
+    instance = start_logging()
+    monitor = RuntimeMonitor(
+        get_logger("api", instance), component="api", log_dir=tmp_path, interval=0.01
+    )
+    try:
+        assert not asyncio.run(monitor.start())
+    finally:
+        close_logging(instance)
+    assert monitor._thread is None
+    failed_metrics = RuntimeMonitor(
+        get_logger("api", instance),
+        component="api",
+        log_dir=tmp_path,
+        process_metrics=lambda: (_ for _ in ()).throw(OSError()),
+    )
+    snapshot = failed_metrics._snapshot()
+    assert snapshot["rss_bytes"] is None
+    assert snapshot["handle_count"] is None
+    assert snapshot["thread_count"] is None
+    if os.name == "nt":
+        metrics = _process_metrics()
+        assert metrics["rss_bytes"] is not None and metrics["rss_bytes"] > 0
+        assert metrics["handle_count"] is not None and metrics["handle_count"] > 0
+        assert metrics["thread_count"] is not None and metrics["thread_count"] > 0
+
+
+def test_api_lifespan_starts_and_stops_runtime_monitor(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import novel_api.app as app_module
+
+    monkeypatch.setenv("NOVEL_LOG_DIR", str(tmp_path))
+
+    class FastMonitor(RuntimeMonitor):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            kwargs.update(interval=0.01, progress_interval=0.005)
+            kwargs["process_metrics"] = lambda: {
+                "rss_bytes": 123,
+                "handle_count": 4,
+                "thread_count": 2,
+            }
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(app_module, "RuntimeMonitor", FastMonitor)
+    app = create_app(ApiSettings(data_root=tmp_path / "data"))
+    with TestClient(app) as client:
+        assert client.get("/api/v1/health").status_code == 200
+        time.sleep(0.035)
+    rows = _read_events(tmp_path)
+    assert any(row["event"] == "heartbeat" for row in rows)
+    assert rows[-1]["event"] == "api_stop"
+
+
+def test_api_startup_prune_failure_keeps_file_logging(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import novel_api.diagnostics as diagnostics
+
+    monkeypatch.setenv("NOVEL_LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        diagnostics,
+        "_prune_logs",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError()),
+    )
+    instance = diagnostics.start_logging()
+    logger = diagnostics.get_logger("api", instance)
+    diagnostics.event(logger, "test")
+    diagnostics.close_logging(instance)
+    assert list(tmp_path.glob("api-*.jsonl"))

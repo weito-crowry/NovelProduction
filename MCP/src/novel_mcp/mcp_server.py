@@ -21,6 +21,7 @@ from novel_mcp.phase3_tool_descriptions import PHASE3_TOOL_DESCRIPTIONS
 from novel_mcp.phase3_tools import register_phase3_tools
 from novel_mcp.project_tool_descriptions import PROJECT_TOOL_DESCRIPTIONS
 from novel_mcp.project_tools import register_project_tools
+from novel_mcp.runtime_monitor import RuntimeMonitor
 from novel_mcp.style_analysis_tool_descriptions import (
     STYLE_ANALYSIS_TOOL_DESCRIPTIONS,
 )
@@ -48,9 +49,20 @@ class NovelMCPServer(MCPServer):
         self._api_client = api_client
         self._closed = False
         self._diagnostic_logger = api_client.logger
+        self._monitor: RuntimeMonitor = api_client.monitor
+
+    async def start_monitor(self) -> bool:
+        try:
+            return await self._monitor.start()
+        except Exception:
+            return False
 
     async def aclose(self) -> None:
         if not self._closed:
+            try:
+                await self._monitor.stop()
+            except Exception:
+                pass
             event(self._diagnostic_logger, "mcp_stop", phase="closing")
             try:
                 await self._api_client.aclose()
@@ -65,6 +77,7 @@ class NovelMCPServer(MCPServer):
         started = time.monotonic()
         registered_names = self.tool_names()
         safe_tool_name = name if name in registered_names else "unknown"
+        monitor_id = self._monitor.begin() if self._monitor.enabled else None
         self._diagnostic_inflight = getattr(self, "_diagnostic_inflight", 0) + 1
         event(
             self._diagnostic_logger,
@@ -107,6 +120,8 @@ class NovelMCPServer(MCPServer):
             outcome.update(result="exception", exception_type=type(exc).__name__)
             raise
         finally:
+            if monitor_id is not None:
+                self._monitor.finish(monitor_id)
             self._diagnostic_inflight -= 1
             event(
                 self._diagnostic_logger,
@@ -177,6 +192,7 @@ def parser() -> argparse.ArgumentParser:
 async def _run(server: NovelMCPServer) -> None:
     event(server._diagnostic_logger, "mcp_start")
     try:
+        await server.start_monitor()
         await server.run_stdio_async()
     finally:
         await server.aclose()

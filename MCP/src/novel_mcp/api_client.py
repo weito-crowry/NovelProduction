@@ -11,6 +11,7 @@ import httpx
 
 from novel_mcp.config import McpSettings
 from novel_mcp.diagnostics import TRACE_ID, close_logging, event, start_logging
+from novel_mcp.runtime_monitor import RuntimeMonitor, logger_log_dir
 
 
 class RemoteApiError(Exception):
@@ -61,6 +62,11 @@ class ApiClient:
             transport=transport,
         )
         self._log_instance, self.logger = start_logging()
+        self.monitor = RuntimeMonitor(
+            self.logger,
+            component="mcp",
+            log_dir=logger_log_dir(self.logger),
+        )
 
     async def request_json(
         self,
@@ -72,6 +78,7 @@ class ApiClient:
     ) -> Any:
         trace_id = TRACE_ID.get() or str(uuid4())
         token = TRACE_ID.set(trace_id)
+        inflight_id = self.monitor.begin() if self.monitor.enabled else None
         started = time.monotonic()
         safe_method = (
             method.upper()
@@ -119,6 +126,8 @@ class ApiClient:
             raise BackendUnavailableError from exc
         finally:
             TRACE_ID.reset(token)
+            if inflight_id is not None:
+                self.monitor.finish(inflight_id)
 
         event(
             logger,

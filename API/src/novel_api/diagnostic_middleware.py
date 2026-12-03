@@ -36,6 +36,9 @@ class DiagnosticMiddleware:
         except (ValueError, AttributeError):
             trace_id = str(uuid.uuid4())
         request_id = str(uuid.uuid4())
+        monitor = self.holder.get("monitor")
+        if monitor is not None:
+            monitor.begin(request_id)
         method_raw = scope.get("method", "")
         method = (
             method_raw
@@ -81,6 +84,8 @@ class DiagnosticMiddleware:
             )
             raise
         finally:
+            if monitor is not None:
+                monitor.finish(request_id)
             self.inflight -= 1
             event(
                 logger,

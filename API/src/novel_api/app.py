@@ -26,6 +26,7 @@ from novel_api.routes import (
 )
 from novel_api.routes.authoring import router as authoring_router
 from novel_api.routes.views import router as views_router
+from novel_api.runtime_monitor import RuntimeMonitor, logger_log_dir
 from novel_api.static_files import install_webui_routes
 from novel_api.style_analysis.execution import execute_style_job
 from novel_api.style_analysis.job_worker import StyleAnalysisWorker
@@ -53,16 +54,29 @@ def create_app(settings: ApiSettings) -> FastAPI:
         instance = start_logging()
         holder["api"] = get_logger("api", instance)
         event(holder["api"], "api_start")
+        monitor = RuntimeMonitor(
+            holder["api"],
+            component="api",
+            log_dir=logger_log_dir(holder["api"]),
+        )
         try:
+            try:
+                if await monitor.start():
+                    holder["monitor"] = monitor
+            except Exception:
+                holder.pop("monitor", None)
             worker.start()
             yield
         finally:
             try:
                 worker.stop()
             finally:
-                event(holder["api"], "api_stop")
-                holder.clear()
-                close_logging(instance)
+                try:
+                    await monitor.stop()
+                finally:
+                    event(holder["api"], "api_stop")
+                    holder.clear()
+                    close_logging(instance)
 
     app = FastAPI(lifespan=lifespan)
     app.add_middleware(DiagnosticMiddleware, holder=holder)

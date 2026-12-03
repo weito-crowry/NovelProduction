@@ -164,7 +164,10 @@ def start_logging() -> str:
         ).expanduser()
         if enabled:
             folder.mkdir(parents=True, exist_ok=True)
-            _prune_logs(folder, component="api")
+            try:
+                _prune_logs(folder, component="api")
+            except Exception:
+                _warn_once()
     except Exception:
         _warn_once()
         enabled, level = False, logging.INFO
