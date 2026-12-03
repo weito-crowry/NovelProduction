@@ -415,7 +415,7 @@ def _is_sufficient_explanation(value_json: object) -> bool:
 def _json_field(value_json: object, key: str) -> object:
     try:
         value = json.loads(cast(str, value_json))
-    except (TypeError, json.JSONDecodeError):
+    except TypeError, json.JSONDecodeError:
         return None
     return value.get(key) if isinstance(value, dict) else None
 

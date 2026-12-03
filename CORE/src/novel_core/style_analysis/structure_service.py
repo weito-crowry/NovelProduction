@@ -296,7 +296,7 @@ class StyleStructureService(ManualStructureEditingMixin):
                 continue
             try:
                 value = json.loads(cast(str, value_json))
-            except (TypeError, json.JSONDecodeError):
+            except TypeError, json.JSONDecodeError:
                 continue
             if not isinstance(value, dict):
                 continue

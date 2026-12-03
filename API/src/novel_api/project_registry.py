@@ -245,7 +245,7 @@ class ProjectRegistry:
             metadata = ProjectMetadata.model_validate_json(
                 metadata_path.read_text(encoding="utf-8")
             )
-        except (OSError, UnicodeError, ValidationError):
+        except OSError, UnicodeError, ValidationError:
             return None, "invalid"
         if metadata.project_id != project_dir.name or not self._is_valid_project_id(
             metadata.project_id
@@ -261,7 +261,7 @@ class ProjectRegistry:
             if not isinstance(created_at, str):
                 return None
             validate_utc_timestamp(created_at)
-        except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+        except OSError, UnicodeError, json.JSONDecodeError, ValueError:
             return None
         return created_at
 

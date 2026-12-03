@@ -264,7 +264,7 @@ class EntityService:
             return True
         try:
             return json.loads(cast(str, row[1])) is not False
-        except (TypeError, json.JSONDecodeError):
+        except TypeError, json.JSONDecodeError:
             return False
 
     def _effective_name(self, entity: EntityRecord) -> str:

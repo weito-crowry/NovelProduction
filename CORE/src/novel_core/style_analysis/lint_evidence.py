@@ -328,7 +328,7 @@ def _span_length(span: dict[str, object]) -> int:
 def canonical_evidence_json(evidence_json: str) -> str | None:
     try:
         value = json.loads(evidence_json)
-    except (TypeError, json.JSONDecodeError, ValueError):
+    except TypeError, json.JSONDecodeError, ValueError:
         return None
     return json.dumps(
         value,

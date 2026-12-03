@@ -11,7 +11,7 @@ def speaker_value(
         return None, 0.0, "unknown"
     try:
         raw = json.loads(value[0])
-    except (TypeError, json.JSONDecodeError):
+    except TypeError, json.JSONDecodeError:
         return None, 0.0, "unknown"
     entity_id = raw.get("speaker_entity_id") if isinstance(raw, dict) else None
     reason = raw.get("reason_code", "unknown") if isinstance(raw, dict) else "unknown"
@@ -31,7 +31,7 @@ def label_value(
         return None, 0.0, "unknown"
     try:
         raw = json.loads(value[0])
-    except (TypeError, json.JSONDecodeError):
+    except TypeError, json.JSONDecodeError:
         return None, 0.0, "unknown"
     label = raw.get("label") if isinstance(raw, dict) else None
     return (
@@ -44,7 +44,7 @@ def label_value(
 def annotation_value(value_json: object, key: str) -> object:
     try:
         value = json.loads(cast(str, value_json))
-    except (TypeError, json.JSONDecodeError):
+    except TypeError, json.JSONDecodeError:
         return None
     if isinstance(value, dict):
         return value.get(key)
@@ -54,7 +54,7 @@ def annotation_value(value_json: object, key: str) -> object:
 def json_field(value_json: object, key: str) -> object:
     try:
         value = json.loads(cast(str, value_json))
-    except (TypeError, json.JSONDecodeError):
+    except TypeError, json.JSONDecodeError:
         return None
     if isinstance(value, dict):
         return value.get(key)

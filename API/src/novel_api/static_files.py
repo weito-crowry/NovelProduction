@@ -52,6 +52,6 @@ def _resolve_candidate(dist: Path, raw_path: str) -> Path | None:
     try:
         candidate = dist.joinpath(*parts).resolve()
         candidate.relative_to(dist)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     return candidate

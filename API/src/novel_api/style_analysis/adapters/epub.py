@@ -214,7 +214,7 @@ def _navigation_labels(
             return labels
         try:
             payload = archive.read(nav_path)
-        except (KeyError, OSError, zipfile.BadZipFile):
+        except KeyError, OSError, zipfile.BadZipFile:
             return labels
         soup = BeautifulSoup(payload, "html.parser")
         for anchor in soup.find_all("a"):

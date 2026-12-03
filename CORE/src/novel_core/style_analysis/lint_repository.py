@@ -260,5 +260,5 @@ def json_text(value: object) -> str:
 def _canonical_json(value: str) -> str | None:
     try:
         return json_text(json.loads(value))
-    except (TypeError, json.JSONDecodeError, ValueError):
+    except TypeError, json.JSONDecodeError, ValueError:
         return None
