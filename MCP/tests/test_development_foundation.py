@@ -10,7 +10,7 @@ def test_development_foundation_files_and_constraints_exist() -> None:
     core_root = repo_root / "CORE"
 
     assert (repo_root / ".editorconfig").read_text(encoding="utf-8").strip()
-    assert (repo_root / ".python-version").read_text(encoding="utf-8").strip() == "3.13"
+    assert (repo_root / ".python-version").read_text(encoding="utf-8").strip() == "3.14"
     assert (repo_root / ".github" / "workflows" / "mcp-ci.yml").is_file()
     assert (mcp_root / ".pre-commit-config.yaml").is_file()
     assert (mcp_root / "scripts" / "check_source_size.py").is_file()
@@ -29,7 +29,7 @@ def test_development_foundation_files_and_constraints_exist() -> None:
     assert not (mcp_root / "migrations").exists()
 
     pyproject_text = (mcp_root / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'requires-python = ">=3.10"' in pyproject_text
+    assert 'requires-python = ">=3.14"' in pyproject_text
     assert '"mcp>=2.0,<3.0"' in pyproject_text
     assert '"httpx>=0.28,<1.0"' in pyproject_text
     assert "novel-production-core" not in pyproject_text
@@ -62,9 +62,9 @@ def test_phase_c_cutover_runbook_uses_module_entrypoint() -> None:
     runbook_path = repo_root / "docs" / "runbooks" / "phase-c-mcp-http-cutover.md"
     runbook = runbook_path.read_text(encoding="utf-8")
 
-    assert "uv run python -m novel_mcp.mcp_server\n" in runbook
+    assert "uv run --python 3.14 python -m novel_mcp.mcp_server\n" in runbook
     assert (
-        "uv run python -m novel_mcp.mcp_server --api-url http://127.0.0.1:8765"
+        "uv run --python 3.14 python -m novel_mcp.mcp_server --api-url http://127.0.0.1:8765"
         in runbook
     )
     assert "uv run novel-mcp" not in runbook

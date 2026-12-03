@@ -7,7 +7,7 @@ backend-path = ["_custom_build"]
 name = "novel-production-core"
 version = "0.1.0"
 description = "NovelProduction shared domain and SQLite core"
-requires-python = ">=3.10"
+requires-python = ">=3.14"
 dependencies = []
 
 [dependency-groups]
@@ -29,7 +29,7 @@ where = ["src"]
 novel_core = ["py.typed", "migrations/*.sql"]
 
 [tool.mypy]
-python_version = "3.13"
+python_version = "3.14"
 strict = true
 
 [tool.pytest.ini_options]
@@ -44,7 +44,7 @@ fail_under = 80
 show_missing = true
 
 [tool.ruff]
-target-version = "py313"
+target-version = "py314"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

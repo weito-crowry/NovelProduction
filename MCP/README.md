@@ -21,7 +21,7 @@ CORE or access SQLite directly, and it has no direct-DB fallback. No repository
 
 ## Target stack
 
-- Python 3.10+
+- Python 3.14+
 - Official MCP Python SDK v2
 - `httpx` for the API client
 - stdio transport first
