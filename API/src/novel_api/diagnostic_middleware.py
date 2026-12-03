@@ -5,11 +5,11 @@ import traceback
 import uuid
 from typing import Any
 
-from novel_api.diagnostics import event
+from novel_api.diagnostics import DiagnosticHolder, event
 
 
 class DiagnosticMiddleware:
-    def __init__(self, app: Any, holder: dict[str, Any]) -> None:
+    def __init__(self, app: Any, holder: DiagnosticHolder) -> None:
         self.app = app
         self.holder = holder
         self.inflight = 0

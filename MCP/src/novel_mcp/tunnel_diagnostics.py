@@ -23,6 +23,7 @@ class TunnelDiagnosticsRunner:
         executable: str,
         profile: str,
         *,
+        client_log_file: Path | None = None,
         executable_prefix: Sequence[str] = (),
         heartbeat_interval: float = 60.0,
         prune_interval: float = 3600.0,
@@ -32,6 +33,7 @@ class TunnelDiagnosticsRunner:
     ) -> None:
         self.executable = executable
         self.profile = profile
+        self.client_log_file = client_log_file
         self.executable_prefix = tuple(executable_prefix)
         self.heartbeat_interval = heartbeat_interval
         self.prune_interval = prune_interval
@@ -64,6 +66,10 @@ class TunnelDiagnosticsRunner:
             "--profile",
             self.profile,
         ]
+        if self.client_log_file is not None:
+            argv.extend(
+                ["--log.file", str(self.client_log_file), "--log.format", "json"]
+            )
         child_code: int | None = None
         interrupted = False
         try:
@@ -264,6 +270,11 @@ def parser() -> argparse.ArgumentParser:
     )
     value.add_argument("--profile", required=True)
     value.add_argument(
+        "--client-log-file",
+        type=Path,
+        help="optional tunnel-client JSON log path; omit unsafe raw HTTP logging",
+    )
+    value.add_argument(
         "--executable",
         default=os.getenv("TUNNEL_CLIENT_EXE")
         or shutil.which("tunnel-client")
@@ -274,7 +285,11 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
-    return TunnelDiagnosticsRunner(args.executable, args.profile).run()
+    return TunnelDiagnosticsRunner(
+        args.executable,
+        args.profile,
+        client_log_file=args.client_log_file,
+    ).run()
 
 
 if __name__ == "__main__":

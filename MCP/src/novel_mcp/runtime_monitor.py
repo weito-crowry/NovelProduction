@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import ctypes
 import os
+import sys
 import time
 from logging import Logger, NullHandler
 from pathlib import Path
@@ -19,7 +19,9 @@ def _process_metrics() -> dict[str, int | None]:
         "handle_count": None,
         "thread_count": None,
     }
-    if os.name == "nt":
+    if sys.platform == "win32":
+        import ctypes
+
         try:
             from ctypes import wintypes
 

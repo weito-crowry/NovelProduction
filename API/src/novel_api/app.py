@@ -8,7 +8,13 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from novel_api.config import ApiSettings
 from novel_api.diagnostic_middleware import DiagnosticMiddleware
-from novel_api.diagnostics import close_logging, event, get_logger, start_logging
+from novel_api.diagnostics import (
+    DiagnosticHolder,
+    close_logging,
+    event,
+    get_logger,
+    start_logging,
+)
 from novel_api.errors import install_exception_handlers
 from novel_api.routes import (
     canon_router,
@@ -34,7 +40,7 @@ from novel_api.style_analysis.model_client import build_model_client
 
 
 def create_app(settings: ApiSettings) -> FastAPI:
-    holder = {}
+    holder: DiagnosticHolder = {}
     model_client = build_model_client(settings)
     worker = StyleAnalysisWorker(
         data_root=settings.data_root,
@@ -75,7 +81,8 @@ def create_app(settings: ApiSettings) -> FastAPI:
                     await monitor.stop()
                 finally:
                     event(holder["api"], "api_stop")
-                    holder.clear()
+                    holder.pop("monitor", None)
+                    holder.pop("api", None)
                     close_logging(instance)
 
     app = FastAPI(lifespan=lifespan)

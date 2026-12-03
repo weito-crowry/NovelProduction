@@ -10,7 +10,7 @@ import uuid
 from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 _LOG_PATTERN = re.compile(
     r"^(?P<component>api)-(?P<pid>[1-9][0-9]*)-"
@@ -18,6 +18,11 @@ _LOG_PATTERN = re.compile(
 )
 _RETENTION_SECONDS = 14 * 24 * 60 * 60
 _MAX_FINISHED_GROUPS = 20
+
+
+class DiagnosticHolder(TypedDict, total=False):
+    api: logging.Logger
+    monitor: Any
 
 
 class SafeRotatingHandler(RotatingFileHandler):
@@ -64,7 +69,7 @@ def _warn_once() -> None:
 def _pid_alive(pid: int) -> bool:
     if pid == os.getpid():
         return True
-    if os.name == "nt":
+    if sys.platform == "win32":
         import ctypes
         from ctypes import wintypes
 

@@ -1,79 +1,109 @@
 # Tunnel diagnostics
 
-This optional Windows launcher wraps the existing `tunnel-client run` command.
-It does not create or edit profiles, and it does not change the profile name or
-credentials. The installed executable inspected for L2B is
-`D:\FX-LLM\.tools\tunnel-client\tunnel-client.exe`, version
-`0.0.21+714f2d67844b660af25754f1d19b0360b346b13b`; this differs from the
-requested `0.0.9`. Its observed command syntax is `run --profile <profile>`.
-The help output exposes an in-memory admin UI log buffer but no confirmed
-persistent safe event stream. No child output patterns were confirmed, so the
-launcher discards raw stdout/stderr and does not infer connection state.
+The NovelProduction Tunnel executable is
+`MCP\.tools\tunnel-client\tunnel-client.exe`. Its inspected version is
+`0.0.9+62b9b42f698ec5319d2115e0c0ff1dcf6557d7ae`. `--version` and `run --help`
+confirm `tunnel-client run --profile novel-production`; the help also supports
+`--log.file` and `--log.format json`. Do not use the similarly named executable
+from another checkout.
 
-## Existing direct startup
-
-Keep the existing startup path and selected profile unchanged. For a direct
-client launch, retain the same command shape:
+The existing `novel-production` profile was not opened or changed. Keep the
+existing direct command available:
 
 ```powershell
-$tunnelClient = "D:\FX-LLM\.tools\tunnel-client\tunnel-client.exe"
-$tunnelProfile = "<existing-profile-name>"
-& $tunnelClient run --profile $tunnelProfile
+$tunnelClient = Join-Path $PWD "MCP\.tools\tunnel-client\tunnel-client.exe"
+& $tunnelClient run --profile novel-production
 ```
 
-The existing FX-LLM supervisor command remains available when that is the
-configured operating path:
+## Optional safe wrapper
+
+The wrapper keeps a sanitized lifecycle JSONL separate from the child's
+stdout/stderr. It launches the same binary and profile with `shell=False`:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\manage_fxllm_mcp_tunnel.ps1 -Mode run
-```
-
-## Optional diagnostic wrapper
-
-Run from the NovelProduction checkout, substituting the already selected
-profile name without opening or changing the profile:
-
-```powershell
-$tunnelProfile = "<existing-profile-name>"
+$tunnelClient = Join-Path $PWD "MCP\.tools\tunnel-client\tunnel-client.exe"
+$logDir = Join-Path $env:LOCALAPPDATA "NovelProduction\logs"
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+$nativeLog = Join-Path $logDir "tunnel-client-novel-production.jsonl"
 uv run --directory MCP python -m novel_mcp.tunnel_diagnostics `
-    --profile $tunnelProfile `
-    --executable "D:\FX-LLM\.tools\tunnel-client\tunnel-client.exe"
+    --profile novel-production `
+    --executable $tunnelClient `
+    --client-log-file $nativeLog
 ```
 
-The existing FX-LLM management script's parameter default is
-`fxllm-local-stdio`; keep the profile already selected by your current startup
-command if it differs. That script and profile are not modified here.
+`--client-log-file` passes `--log.file <path> --log.format json` to the
+installed v0.0.9 client. Do not set `--log.http-raw-unsafe`: its help says that
+option logs full raw HTTP requests and responses, including bodies and headers.
+The native client log is separate from the wrapper's sanitized file. Its event
+redaction has not been independently verified; protect it as operational data
+and do not commit it. To keep only the wrapper's sanitized lifecycle events,
+omit `--client-log-file`.
 
-The wrapper uses `shell=False` and passes the profile unchanged to
-`tunnel-client run --profile`. `--executable` can point to another installed
-client; `TUNNEL_CLIENT_EXE` or `PATH` supplies the default. Ctrl+C is allowed to
-reach the child normally. If it does not exit, the wrapper waits five seconds,
-then terminates and, if necessary, kills only the child process it started.
-The API, MCP server, Tunnel profile, and other processes are not stopped or
-changed by the wrapper.
+Ctrl+C reaches the child normally. If it remains alive, the wrapper waits five
+seconds, then terminates and, if necessary, kills only the child it started. It
+does not stop any pre-existing API, MCP, Tunnel, or database process.
 
-## Logs and limits
+## Log locations and what they show
 
-With logging enabled, JSONL is written to `%LOCALAPPDATA%\NovelProduction\logs`
-or `NOVEL_LOG_DIR` as `tunnel-<wrapper-pid>-<instance>.jsonl`. Configure
-`NOVEL_LOG_LEVEL` and `NOVEL_LOG_ENABLED` as for API/MCP. Rotation is 10 MiB
-with five backups; startup and hourly pruning retain the newest 20 completed
-Tunnel process groups and remove groups older than 14 days. Active and
-indeterminate process groups are preserved.
+The wrapper writes `tunnel-<wrapper-pid>-<instance>.jsonl` under
+`%LOCALAPPDATA%\NovelProduction\logs` or `NOVEL_LOG_DIR`. It uses the shared
+logging settings, 10 MiB rotation with five backups, 14-day/20-completed-group
+retention, and hourly pruning. `pid` and `wrapper_pid` identify the wrapper;
+`child_pid` identifies the client. The wrapper records only fixed lifecycle
+events (`tunnel_start`, `tunnel_child_start`, `heartbeat`, `tunnel_exit`), exit
+code, uptime, discarded stdout/stderr byte counts, and child metrics when
+available. Raw child stdout/stderr is drained on separate threads and is never
+written to this file. Unavailable child metrics are `null`.
 
-The wrapper records `tunnel_start`, `tunnel_child_start`, `heartbeat`, and
-`tunnel_exit`, including wrapper/child PIDs, exit code, uptime, output byte
-counts, and available child metrics (otherwise `null`). It drains stdout and
-stderr on separate daemon threads and never saves raw output. The installed
-client's connection, disconnect, reconnect, and spawned MCP state are not
-observed by these events. `tunnel_start` means only that the child was launched;
-it does not mean the remote tunnel is connected. MCP stdout remains a separate
-JSON-RPC stream when the client starts it.
+The inspected help did not establish stable connection/reconnect event text.
+The wrapper therefore does not classify child output as connected or
+disconnected. Its `tunnel_start` means only that the child was launched. The
+wrapper does not observe the child's MCP descendant state. The native JSON log
+may provide additional client detail, but those fields have not been validated
+against a live connection.
 
-Before a manual restart, preserve the newest `tunnel-*.jsonl` file and inspect
-the last `heartbeat` and `tunnel_exit` records. The wrapper's `tunnel_exit`
-records only the child exit code; it does not archive or expose profile data.
-Do not treat absent heartbeat events as proof of a connection failure: logging
-may be disabled, unavailable, or the wrapper process may have stopped. Live
-Tunnel connectivity and isolated stdio/load/fault-injection acceptance remain
-L2C or operational acceptance work.
+## Capture before a restart
+
+Preserve the newest logs before restarting a component. Do not include profile
+contents, credentials, or native log files in a commit.
+
+```powershell
+$logDir = Join-Path $env:LOCALAPPDATA "NovelProduction\logs"
+$apiLog = Get-ChildItem $logDir -Filter "api-*.jsonl*" -File |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$mcpLog = Get-ChildItem $logDir -Filter "mcp-*.jsonl*" -File |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$tunnelLog = Get-ChildItem $logDir -Filter "tunnel-*.jsonl*" -File |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+Get-Content -LiteralPath $apiLog.FullName -Tail 100
+Get-Content -LiteralPath $mcpLog.FullName -Tail 100
+Get-Content -LiteralPath $tunnelLog.FullName -Tail 100
+Invoke-RestMethod http://127.0.0.1:8765/api/v1/health
+```
+
+To correlate one known trace without dumping whole files:
+
+```powershell
+$traceId = "<trace-id-from-the-failed-call>"
+foreach ($file in @($mcpLog, $apiLog)) {
+    Get-Content -LiteralPath $file.FullName | ForEach-Object {
+        try { $_ | ConvertFrom-Json } catch { $null }
+    } | Where-Object { $_.trace_id -eq $traceId } |
+        Select-Object timestamp, component, event, trace_id, status, result
+}
+```
+
+Use PIDs and heartbeat times to distinguish layers: API heartbeat/health
+without a matching `tool_start` points before MCP dispatch; `tool_start` without
+`http_start` points within MCP dispatch; `http_start` plus API
+`request_start`/`request_end` identifies the HTTP/API path. A Tunnel heartbeat
+proves only that the wrapper observed its child process. It does not prove
+remote connectivity.
+
+## L2C isolated dogfood evidence
+
+Record the isolated stdio initialize/list/call result, read/write totals and
+latency summary, failure-injection result, matched safe trace IDs, final
+inflight count, and API/MCP heartbeat resource fields here after running the
+L2C procedure. Live Tunnel connection testing is separate and must be reported
+as `NOT_RUN` when it would compete with the active connection.

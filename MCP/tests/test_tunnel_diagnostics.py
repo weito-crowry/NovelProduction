@@ -22,8 +22,13 @@ def test_tunnel_wrapper_drains_both_streams_and_discards_raw_output(
     profile_marker = "private-profile-marker"
     output_marker = "private-child-output-marker"
     fixture = tmp_path / "mock_tunnel.py"
+    argv_file = tmp_path / "child-argv.json"
+    client_log_file = tmp_path / "native-client.jsonl"
+    monkeypatch.setenv("TUNNEL_TEST_ARGV_FILE", str(argv_file))
     fixture.write_text(
-        "import sys, time\n"
+        "import json, os, sys, time\n"
+        "from pathlib import Path\n"
+        "Path(os.environ['TUNNEL_TEST_ARGV_FILE']).write_text(json.dumps(sys.argv[1:]))\n"
         f"marker = {output_marker!r}\n"
         "sys.stdout.write('UNKNOWN CONNECTED ' + marker + 'x' * 500000)\n"
         "sys.stdout.flush()\n"
@@ -36,6 +41,7 @@ def test_tunnel_wrapper_drains_both_streams_and_discards_raw_output(
     runner = TunnelDiagnosticsRunner(
         sys.executable,
         profile_marker,
+        client_log_file=client_log_file,
         executable_prefix=(str(fixture),),
         heartbeat_interval=0.02,
         process_metrics=lambda _pid: {
@@ -62,6 +68,15 @@ def test_tunnel_wrapper_drains_both_streams_and_discards_raw_output(
     assert rows[-1]["event"] == "tunnel_exit" and rows[-1]["exit_code"] == 7
     assert output_marker not in raw and profile_marker not in raw
     assert "CONNECTED" not in raw and "RECONNECTED" not in raw
+    assert json.loads(argv_file.read_text(encoding="utf-8")) == [
+        "run",
+        "--profile",
+        profile_marker,
+        "--log.file",
+        str(client_log_file),
+        "--log.format",
+        "json",
+    ]
 
 
 def test_tunnel_wrapper_disabled_logging_still_propagates_exit_code(
