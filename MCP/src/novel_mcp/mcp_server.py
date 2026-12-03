@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import time
+import uuid
 from collections.abc import Callable
 from typing import Any
 
@@ -11,6 +13,7 @@ from mcp.types import ToolAnnotations
 
 from novel_mcp.api_client import ApiClient
 from novel_mcp.config import McpSettings, resolve_settings
+from novel_mcp.diagnostics import TRACE_ID, event
 from novel_mcp.phase1_tools import register_phase1_tools
 from novel_mcp.phase2_tool_descriptions import PHASE2_TOOL_DESCRIPTIONS
 from novel_mcp.phase2_tools import register_phase2_tools
@@ -44,11 +47,73 @@ class NovelMCPServer(MCPServer):
         super().__init__(*args, **kwargs)
         self._api_client = api_client
         self._closed = False
+        self._diagnostic_logger = api_client.logger
 
     async def aclose(self) -> None:
         if not self._closed:
-            await self._api_client.aclose()
-            self._closed = True
+            try:
+                await self._api_client.aclose()
+            finally:
+                event(self._diagnostic_logger, "mcp_stop")
+                self._closed = True
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Any = None
+    ) -> Any:
+        trace_id = str(uuid.uuid4())
+        token = TRACE_ID.set(trace_id)
+        started = time.monotonic()
+        registered_names = self.tool_names()
+        safe_tool_name = name if name in registered_names else "unknown"
+        self._diagnostic_inflight = getattr(self, "_diagnostic_inflight", 0) + 1
+        event(
+            self._diagnostic_logger,
+            "tool_start",
+            tool=safe_tool_name,
+            trace_id=trace_id,
+            inflight=self._diagnostic_inflight,
+        )
+        outcome: dict[str, Any] = {"result": "success"}
+        try:
+            result = await super().call_tool(name, arguments, context)
+            structured = getattr(result, "structured_content", None)
+            if isinstance(structured, dict) and structured.get("ok") is False:
+                error = structured.get("error")
+                code = error.get("code") if isinstance(error, dict) else None
+                known_codes = {
+                    "NOT_FOUND",
+                    "PROJECT_NOT_FOUND",
+                    "VALIDATION_ERROR",
+                    "VERSION_CONFLICT",
+                    "DEPENDENCY_CONFLICT",
+                    "BACKEND_UNAVAILABLE",
+                    "INTERNAL_ERROR",
+                    "DATABASE_BUSY",
+                    "ORDER_CONFLICT",
+                }
+                outcome.update(
+                    result="domain_error",
+                    error_code=code if code in known_codes else "UNKNOWN",
+                )
+            return result
+        except asyncio.CancelledError:
+            outcome["result"] = "cancel"
+            raise
+        except Exception as exc:
+            outcome.update(result="exception", exception_type=type(exc).__name__)
+            raise
+        finally:
+            self._diagnostic_inflight -= 1
+            event(
+                self._diagnostic_logger,
+                "tool_end",
+                tool=safe_tool_name,
+                trace_id=trace_id,
+                duration_ms=round((time.monotonic() - started) * 1000, 3),
+                inflight=self._diagnostic_inflight,
+                **outcome,
+            )
+            TRACE_ID.reset(token)
 
     def tool_names(self) -> frozenset[str]:
         return frozenset(tool.name for tool in self._tool_manager.list_tools())
@@ -106,6 +171,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 async def _run(server: NovelMCPServer) -> None:
+    event(server._diagnostic_logger, "mcp_start")
     try:
         await server.run_stdio_async()
     finally:
