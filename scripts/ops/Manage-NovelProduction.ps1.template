@@ -1,0 +1,683 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)]
+    [ValidateSet("Start", "Status", "Stop", "Restart")]
+    [string]$Mode,
+
+    [switch]$ApiOnly,
+
+    [ValidateSet("Human", "MachineReadable", "Legacy")]
+    [string]$StatusFormat = "Human"
+)
+
+$ErrorActionPreference = "Stop"
+$operationsModule = Join-Path $PSScriptRoot "NovelProduction.Operations.psm1"
+Import-Module -Name $operationsModule -Force -ErrorAction Stop
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$apiExe = Join-Path $repoRoot "API\.venv\Scripts\novel-api.exe"
+$mcpPython = Join-Path $repoRoot "MCP\.venv\Scripts\python.exe"
+$tunnelExe = Join-Path $repoRoot "MCP\.tools\tunnel-client\tunnel-client.exe"
+$apiPort = 18767
+$tunnelHealthPort = 18768
+$profileName = "novel-production"
+$dataRoot = "<CONFIGURE_STAGED_DATA_ROOT>"
+$stageReport = "<CONFIGURE_STAGE_VALIDATION_REPORT>"
+$webuiDist = "<CONFIGURE_WEBUI_DIST>"
+$logRoot = Join-Path $env:LOCALAPPDATA "NovelProduction\logs"
+$stateRoot = Join-Path $env:LOCALAPPDATA "NovelProduction\run"
+$statePath = Join-Path $stateRoot "<CONFIGURE_STATE_FILE_NAME>.json"
+$repoRootFull = [System.IO.Path]::GetFullPath($repoRoot).TrimEnd('\')
+$retiredRepoRoots = @("<CONFIGURE_RETIRED_REPOSITORY_ROOT>")
+
+if ($Mode -ne "Status") {
+    foreach ($requiredPath in @($apiExe, $mcpPython, $tunnelExe, $dataRoot, $stageReport, $webuiDist)) {
+        if (-not (Test-Path -LiteralPath $requiredPath)) {
+            throw "Required NovelProduction runtime path is missing."
+        }
+    }
+}
+
+function Ensure-OperationalDirectories {
+    New-Item -ItemType Directory -Path $logRoot -Force | Out-Null
+    New-Item -ItemType Directory -Path $stateRoot -Force | Out-Null
+}
+
+function Read-State {
+    if (-not (Test-Path -LiteralPath $statePath -PathType Leaf)) {
+        return [pscustomobject]@{ api = $null; tunnel = $null }
+    }
+    try {
+        return Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+    } catch {
+        throw "NovelProduction service state is unreadable; no process was stopped or replaced."
+    }
+}
+
+function Write-State($State) {
+    $temporary = "$statePath.$PID.tmp"
+    $State | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $temporary -Encoding UTF8
+    Move-Item -LiteralPath $temporary -Destination $statePath -Force
+}
+
+function Get-ManagedProcess($Record, [string]$ExpectedPath) {
+    if (-not $Record -or -not $Record.pid -or -not $Record.started_utc) { return $null }
+    $process = Get-Process -Id ([int]$Record.pid) -ErrorAction SilentlyContinue
+    if (-not $process) { return $null }
+    try {
+        $actualPath = [System.IO.Path]::GetFullPath($process.Path)
+    $actualStartTicks = $process.StartTime.ToUniversalTime().Ticks
+    } catch {
+        return $null
+    }
+    if (-not $actualPath.Equals([System.IO.Path]::GetFullPath($ExpectedPath), [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $null
+    }
+    try {
+        $recordStart = [DateTime]$Record.started_utc
+        $recordStartTicks = $recordStart.ToUniversalTime().Ticks
+    } catch {
+        return $null
+    }
+    if ([Math]::Abs([double]($actualStartTicks - $recordStartTicks)) -gt [TimeSpan]::FromSeconds(2).Ticks) {
+        return $null
+    }
+    return $process
+}
+
+function Get-Listeners([int]$Port) {
+    $snapshot = Resolve-NovelProductionListenerSnapshot -Port $Port -Query {
+        Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction Stop
+    }
+    if ($snapshot.Outcome -ne "ok") {
+        throw "listener_query_unavailable_$($snapshot.FailureType)"
+    }
+    return @($snapshot.Listeners)
+}
+
+function Test-ApiHealth {
+    try {
+        $null = Invoke-RestMethod -Uri "http://127.0.0.1:$apiPort/api/v1/health" -TimeoutSec 2
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Test-TunnelHealth {
+    try {
+        $response = Invoke-WebRequest -Uri "http://127.0.0.1:$tunnelHealthPort/healthz" -TimeoutSec 2 -UseBasicParsing
+        return ($response.StatusCode -ge 200 -and $response.StatusCode -lt 300)
+    } catch {
+        return $false
+    }
+}
+
+function Test-TunnelReady {
+    try {
+        $response = Invoke-WebRequest -Uri "http://127.0.0.1:$tunnelHealthPort/readyz" -TimeoutSec 2 -UseBasicParsing
+        return ($response.StatusCode -ge 200 -and $response.StatusCode -lt 300)
+    } catch {
+        return $false
+    }
+}
+
+function Confirm-StagedData {
+    $report = Get-Content -LiteralPath $stageReport -Raw | ConvertFrom-Json
+    if ($report.acceptance -ne "PASS" -or
+        $report.staged_data_root -ne $dataRoot -or
+        $report.existing_data_root_modified -ne $false) {
+        throw "The recorded staging acceptance does not match the configured data root."
+    }
+    foreach ($check in $report.checks.PSObject.Properties) {
+        if ($check.Value -ne $true) { throw "A recorded staging check is not PASS." }
+    }
+}
+
+function Get-ProfileRecord {
+    $inventory = Invoke-NovelProductionBoundedProcess -FilePath $tunnelExe `
+        -Arguments @("profiles", "list", "--json") -TimeoutSeconds 3 `
+        -WorkingDirectory $repoRoot
+    if ($inventory.Outcome -ne "ok") { throw "profile_inventory_$($inventory.Outcome)" }
+    try {
+        $records = ConvertFrom-Json -InputObject $inventory.StandardOutput
+    } catch {
+        throw "profile_inventory_invalid_json"
+    }
+    $record = $null
+    $recordCount = 0
+    foreach ($candidate in $records) {
+        if ([string]$candidate.name -eq $profileName) {
+            $recordCount++
+            if ($recordCount -eq 1) { $record = $candidate }
+        }
+    }
+    if ($recordCount -gt 1) { throw "profile_inventory_duplicate_name" }
+    if ($recordCount -eq 0) { return $null }
+    if ([string]::IsNullOrWhiteSpace([string]$record.path) -or
+        -not [System.IO.Path]::IsPathRooted([string]$record.path)) {
+        throw "profile_inventory_path_not_absolute"
+    }
+    return $record
+}
+
+function Inspect-Profile([string]$ProfilePath) {
+    $inspectCode = @'
+import json, os, re, sys, yaml
+path = os.path.abspath(sys.argv[1])
+repository_root = os.path.normcase(os.path.abspath(sys.argv[2])).replace("/", "\\").rstrip("\\")
+retired_repository_roots = [
+    os.path.normcase(os.path.abspath(item)).replace("/", "\\").rstrip("\\").lower()
+    for item in sys.argv[3:] if item
+]
+with open(path, "r", encoding="utf-8") as stream:
+    profile = yaml.safe_load(stream)
+control = profile.get("control_plane", {}) or {}
+key = control.get("api_key")
+key_mode = "missing"
+key_ok = False
+if isinstance(key, str) and key.startswith("env:"):
+    key_mode = "env_ref"
+    key_ok = bool(os.environ.get(key[4:]))
+elif isinstance(key, str) and key.startswith("file:"):
+    key_mode = "file_ref"
+    ref = key[5:]
+    if not os.path.isabs(ref):
+        ref = os.path.join(os.path.dirname(path), ref)
+    key_ok = os.path.isfile(ref)
+commands = (profile.get("mcp", {}) or {}).get("commands", []) or []
+all_commands = "\n".join(str(item.get("command", "")) for item in commands if isinstance(item, dict))
+normalized_commands = all_commands.replace("/", "\\")
+match = re.search(r"--api-url\s+(?:['\"]([^'\"]+)['\"]|(\S+))", all_commands)
+api_url = (match.group(1) or match.group(2)) if match else ""
+payload = {
+    "health_listen_addr": (profile.get("health", {}) or {}).get("listen_addr", ""),
+    "admin_open_browser": bool((profile.get("admin_ui", {}) or {}).get("open_browser", False)),
+    "credential_mode": key_mode,
+    "credential_available": key_ok,
+    "api_url": api_url,
+    "mcp_module_present": "novel_mcp.mcp_server" in all_commands,
+    "repository_path_present": repository_root.lower() in normalized_commands.lower(),
+    "retired_repository_reference_present": any(
+        root in normalized_commands.lower() for root in retired_repository_roots
+    ),
+}
+print(json.dumps(payload, separators=(",", ":")))
+'@
+    $inspectArguments = @("-c", $inspectCode, $ProfilePath, $repoRootFull) + @($retiredRepoRoots)
+    $inspectionResult = Invoke-NovelProductionBoundedProcess -FilePath $mcpPython `
+        -Arguments $inspectArguments -TimeoutSeconds 3 `
+        -WorkingDirectory (Join-Path $repoRoot "MCP")
+    if ($inspectionResult.Outcome -ne "ok") {
+        if ($inspectionResult.Outcome -eq "failed" -and
+            [string]$inspectionResult.StandardErrorType -match '^[A-Za-z_][A-Za-z0-9_]{0,80}$') {
+            throw "profile_inspection_process_$($inspectionResult.StandardErrorType)"
+        }
+        throw "profile_inspection_$($inspectionResult.Outcome)"
+    }
+    try {
+        return $inspectionResult.StandardOutput | ConvertFrom-Json
+    } catch {
+        throw "profile_inspection_invalid_json"
+    }
+}
+
+function Confirm-RestartPreflight([switch]$ApiOnly) {
+    foreach ($requiredPath in @($apiExe, $mcpPython, $tunnelExe, $dataRoot, $stageReport, $webuiDist)) {
+        if (-not (Test-Path -LiteralPath $requiredPath)) {
+            throw "restart_preflight_runtime_path_missing"
+        }
+    }
+    Confirm-StagedData
+    if ($ApiOnly) { return }
+
+    $record = Get-ProfileRecord
+    if (-not $record) { throw "restart_preflight_profile_not_imported" }
+    $profile = Inspect-Profile ([string]$record.path)
+    if ($profile.health_listen_addr -ne "127.0.0.1:$tunnelHealthPort" -or
+        $profile.admin_open_browser -or
+        $profile.credential_available -ne $true -or
+        $profile.api_url -ne "http://127.0.0.1:$apiPort" -or
+        $profile.mcp_module_present -ne $true -or
+        $profile.repository_path_present -ne $true -or
+        $profile.retired_repository_reference_present -ne $false) {
+        throw "restart_preflight_profile_invalid"
+    }
+
+    foreach ($port in @($apiPort, $tunnelHealthPort)) {
+        $managed = if ($port -eq $apiPort) {
+            Get-ManagedProcess $state.api $apiExe
+        } else {
+            Get-ManagedProcess $state.tunnel $tunnelExe
+        }
+        $ownerState = Get-ListenerOwnerState $port $managed
+        if ($ownerState -eq "other") { throw "restart_preflight_port_owned_by_untracked_process" }
+        if ($ownerState -eq "unavailable") { throw "restart_preflight_listener_query_unavailable" }
+    }
+}
+
+function Get-ApiHealthObservation {
+    try {
+        $response = Invoke-WebRequest -Uri "http://127.0.0.1:$apiPort/api/v1/health" `
+            -TimeoutSec 2 -UseBasicParsing
+        $httpStatus = [int]$response.StatusCode
+        $responseStatus = "invalid"
+        try {
+            $body = $response.Content | ConvertFrom-Json
+            if ($body.status -eq "ok") { $responseStatus = "ok" }
+        } catch {
+        }
+        $outcome = if ($httpStatus -eq 200 -and $responseStatus -eq "ok") { "ok" } else { "failed" }
+        return [pscustomobject]@{
+            Outcome = $outcome
+            HttpStatusCode = $httpStatus
+            ResponseStatus = $responseStatus
+            ExceptionType = ""
+        }
+    } catch {
+        $httpStatus = 0
+        try {
+            if ($_.Exception.Response) { $httpStatus = [int]$_.Exception.Response.StatusCode }
+        } catch {
+        }
+        return [pscustomobject]@{
+            Outcome = "failed"
+            HttpStatusCode = $httpStatus
+            ResponseStatus = ""
+            ExceptionType = $_.Exception.GetType().Name
+        }
+    }
+}
+
+function Get-TunnelHttpObservation([string]$Route) {
+    try {
+        $response = Invoke-WebRequest -Uri "http://127.0.0.1:$tunnelHealthPort/$Route" `
+            -TimeoutSec 2 -UseBasicParsing
+        $httpStatus = [int]$response.StatusCode
+        $outcome = if ($httpStatus -ge 200 -and $httpStatus -lt 300) { "ok" } else { "failed" }
+        return [pscustomobject]@{ Outcome = $outcome; HttpStatusCode = $httpStatus }
+    } catch {
+        $httpStatus = 0
+        try {
+            if ($_.Exception.Response) { $httpStatus = [int]$_.Exception.Response.StatusCode }
+        } catch {
+        }
+        return [pscustomobject]@{ Outcome = "failed"; HttpStatusCode = $httpStatus }
+    }
+}
+
+function Get-ProcessIdentityState($Record, [string]$ExpectedPath, [bool]$StateReadable) {
+    if (-not $StateReadable) { return "unavailable" }
+    if (-not $Record -or -not $Record.pid -or -not $Record.started_utc) { return "stopped" }
+    $process = Get-Process -Id ([int]$Record.pid) -ErrorAction SilentlyContinue
+    if (-not $process) { return "stopped" }
+    if (Get-ManagedProcess $Record $ExpectedPath) { return "managed" }
+    return "mismatch"
+}
+
+function Get-ListenerOwnerState([int]$Port, $ManagedProcess) {
+    try {
+        $listeners = @(Get-Listeners $Port)
+    } catch {
+        return "unavailable"
+    }
+    if ($listeners.Count -eq 0) { return "free" }
+    if (-not $ManagedProcess) { return "other" }
+    try {
+        $ownerIds = @($listeners | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { [int]$_ })
+        $processParents = @{}
+        $processes = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId `
+            -OperationTimeoutSec 2 -ErrorAction Stop)
+        foreach ($process in $processes) {
+            $processParents[[int]$process.ProcessId] = [int]$process.ParentProcessId
+        }
+        return Resolve-NovelProductionListenerOwner -ListenerOwnerIds $ownerIds `
+            -ManagedRootId ([int]$ManagedProcess.Id) -ProcessParents $processParents
+    } catch {
+        return "unavailable"
+    }
+}
+
+function Get-LocalMcpProbeObservation {
+    $previousLogEnabled = [Environment]::GetEnvironmentVariable("NOVEL_LOG_ENABLED", "Process")
+    try {
+        $env:NOVEL_LOG_ENABLED = "false"
+        $processResult = Invoke-NovelProductionBoundedProcess -FilePath $mcpPython `
+            -Arguments @("-m", "novel_mcp.ops_probe", "--api-url", "http://127.0.0.1:$apiPort", `
+                "--timeout-seconds", "10") -TimeoutSeconds 16 `
+            -WorkingDirectory (Join-Path $repoRoot "MCP")
+    } finally {
+        if ($null -eq $previousLogEnabled) {
+            Remove-Item Env:NOVEL_LOG_ENABLED -ErrorAction SilentlyContinue
+        } else {
+            $env:NOVEL_LOG_ENABLED = $previousLogEnabled
+        }
+    }
+
+    if ($processResult.Outcome -eq "timeout") {
+        return [pscustomobject]@{ Outcome = "timeout"; Phase = "probe_process"; ErrorCode = $null; ExceptionType = "" }
+    }
+    if ($processResult.Outcome -eq "unavailable") {
+        return [pscustomobject]@{ Outcome = "unavailable"; Phase = "launch"; ErrorCode = $null; ExceptionType = $processResult.ExceptionType }
+    }
+    try {
+        $probe = $processResult.StandardOutput | ConvertFrom-Json
+    } catch {
+        return [pscustomobject]@{ Outcome = "unavailable"; Phase = "result"; ErrorCode = $null; ExceptionType = "InvalidProbeOutput" }
+    }
+    $allowedOutcomes = @("ok", "timeout", "tool_missing", "tool_error", "jsonrpc_error", "error", "invalid_result", "unavailable")
+    $outcome = [string]$probe.outcome
+    if ($outcome -notin $allowedOutcomes) { $outcome = "unavailable" }
+    $phase = [string]$probe.phase
+    if ($phase -notmatch '^[A-Za-z0-9_./-]{1,64}$') { $phase = "unknown" }
+    $errorCode = $probe.error_code
+    if (-not (($errorCode -is [int]) -or ($errorCode -is [string] -and $errorCode -match '^[A-Z][A-Z0-9_-]{0,63}$'))) {
+        $errorCode = $null
+    }
+    $exceptionType = [string]$probe.exception_type
+    if ($exceptionType -notmatch '^[A-Za-z0-9_.]{1,80}$') { $exceptionType = "" }
+    return [pscustomobject]@{
+        Outcome = $outcome
+        Phase = $phase
+        ErrorCode = $errorCode
+        ExceptionType = $exceptionType
+    }
+}
+
+function Get-StatusObservation($State, [bool]$StateReadable) {
+    $apiState = Get-ProcessIdentityState $State.api $apiExe $StateReadable
+    $tunnelState = Get-ProcessIdentityState $State.tunnel $tunnelExe $StateReadable
+    $apiProcess = if ($apiState -eq "managed") { Get-ManagedProcess $State.api $apiExe } else { $null }
+    $tunnelProcess = if ($tunnelState -eq "managed") { Get-ManagedProcess $State.tunnel $tunnelExe } else { $null }
+    $apiPortOwner = Get-ListenerOwnerState $apiPort $apiProcess
+    $tunnelPortOwner = Get-ListenerOwnerState $tunnelHealthPort $tunnelProcess
+    $apiHealth = Get-ApiHealthObservation
+    $tunnelHealthz = Get-TunnelHttpObservation "healthz"
+    $tunnelReadyz = Get-TunnelHttpObservation "readyz"
+
+    $profileImported = $null
+    $profileInspection = [pscustomobject]@{
+        Outcome = "unavailable"
+        ExecutionValid = $false
+        CredentialAvailable = $false
+        CredentialMode = "unknown"
+        FailurePhase = "profile_inventory"
+        FailureCode = "profile_inventory_unavailable"
+    }
+    try {
+        $profileRecord = Get-ProfileRecord
+        $profileImported = [bool]$profileRecord
+        if ($profileRecord) {
+            try {
+                $profile = Inspect-Profile ([string]$profileRecord.path)
+                $executionValid = (
+                    $profile.health_listen_addr -eq "127.0.0.1:$tunnelHealthPort" -and
+                    $profile.admin_open_browser -ne $true -and
+                    $profile.credential_available -eq $true -and
+                    $profile.api_url -eq "http://127.0.0.1:$apiPort" -and
+                    $profile.mcp_module_present -eq $true -and
+                    $profile.repository_path_present -eq $true -and
+                    $profile.retired_repository_reference_present -eq $false
+                )
+                $profileInspection = [pscustomobject]@{
+                    Outcome = "ok"
+                    ExecutionValid = [bool]$executionValid
+                    CredentialAvailable = [bool]$profile.credential_available
+                    CredentialMode = [string]$profile.credential_mode
+                    FailurePhase = ""
+                    FailureCode = ""
+                }
+            } catch {
+                $failureCode = [string]$_.Exception.Message
+                if ($failureCode -notmatch '^profile_inspection_(timeout|unavailable|failed|invalid_json|process_[A-Za-z][A-Za-z0-9_]{0,80})$') {
+                    $failureCode = "profile_inspection_exception"
+                }
+                $profileInspection = [pscustomobject]@{
+                    Outcome = "unavailable"
+                    ExecutionValid = $false
+                    CredentialAvailable = $false
+                    CredentialMode = "unknown"
+                    FailurePhase = "profile_inspection"
+                    FailureCode = $failureCode
+                }
+            }
+        } else {
+            $profileInspection.Outcome = "skip"
+            $profileInspection.FailurePhase = ""
+            $profileInspection.FailureCode = ""
+        }
+    } catch {
+        $profileImported = $null
+        $failureCode = [string]$_.Exception.Message
+        if ($failureCode -notmatch '^profile_inventory_(timeout|unavailable|failed|invalid_json)$') {
+            $failureCode = "profile_inventory_exception"
+        }
+        $profileInspection = [pscustomobject]@{
+            Outcome = "unavailable"
+            ExecutionValid = $false
+            CredentialAvailable = $false
+            CredentialMode = "unknown"
+            FailurePhase = "profile_inventory"
+            FailureCode = $failureCode
+        }
+    }
+
+    $mcpProbe = [pscustomobject]@{
+        Outcome = "skip"
+        Phase = ""
+        ErrorCode = $null
+        ExceptionType = ""
+    }
+    if ($apiState -eq "managed" -and $apiPortOwner -eq "managed" -and
+        $apiHealth.Outcome -eq "ok" -and $apiHealth.HttpStatusCode -eq 200) {
+        $mcpProbe = Get-LocalMcpProbeObservation
+    }
+
+    return [pscustomobject]@{
+        ApiProcess = $apiState
+        ApiHealth = $apiHealth
+        ApiPortOwner = $apiPortOwner
+        TunnelProcess = $tunnelState
+        TunnelPortOwner = $tunnelPortOwner
+        ProfileImported = $profileImported
+        ProfileInspection = $profileInspection
+        TunnelHealthz = $tunnelHealthz
+        TunnelReadyz = $tunnelReadyz
+        McpProbe = $mcpProbe
+        LogPath = $logRoot
+    }
+}
+
+function Start-TrackedProcess([string]$FilePath, [string[]]$Arguments, [string]$WorkingDirectory) {
+    $previousLogDir = [Environment]::GetEnvironmentVariable("NOVEL_LOG_DIR", "Process")
+    try {
+        $env:NOVEL_LOG_DIR = $logRoot
+        $process = Start-Process -FilePath $FilePath -ArgumentList $Arguments -WorkingDirectory $WorkingDirectory -WindowStyle Hidden -RedirectStandardOutput "NUL" -RedirectStandardError "\\.\NUL" -PassThru
+        return $process
+    } finally {
+        if ($null -eq $previousLogDir) {
+            Remove-Item Env:NOVEL_LOG_DIR -ErrorAction SilentlyContinue
+        } else {
+            $env:NOVEL_LOG_DIR = $previousLogDir
+        }
+    }
+}
+
+function New-ProcessRecord($Process) {
+    $Process.Refresh()
+    return [pscustomobject]@{
+        pid = $Process.Id
+        started_utc = $Process.StartTime.ToUniversalTime().ToString("o")
+        executable = $Process.Path
+    }
+}
+
+function Start-Api($State) {
+    $tracked = Get-ManagedProcess $State.api $apiExe
+    if ($tracked) {
+        if (-not (Test-ApiHealth)) { throw "The tracked NovelProduction API process is alive but health is not ready." }
+        return $State
+    }
+    $listeners = Get-Listeners $apiPort
+    if ($listeners.Count -gt 0) { throw "API port 18767 is occupied by an untracked process; it was left untouched." }
+    Confirm-StagedData
+    $arguments = @(
+        "--data-root", $dataRoot,
+        "--host", "127.0.0.1",
+        "--port", "$apiPort",
+        "--webui-dist", $webuiDist
+    )
+    $process = Start-TrackedProcess $apiExe $arguments (Join-Path $repoRoot "API")
+    $State.api = New-ProcessRecord $process
+    Write-State $State
+    for ($attempt = 0; $attempt -lt 30; $attempt++) {
+        Start-Sleep -Seconds 1
+        $process.Refresh()
+        if ($process.HasExited) { throw "NovelProduction API exited before health became ready." }
+        if (Test-ApiHealth) { return $State }
+    }
+    throw "NovelProduction API health did not become ready within 30 seconds."
+}
+
+function Start-Tunnel($State) {
+    $tracked = Get-ManagedProcess $State.tunnel $tunnelExe
+    if ($tracked) { return $State }
+    $record = Get-ProfileRecord
+    if (-not $record) { throw "Tunnel profile novel-production is not imported." }
+    $profile = Inspect-Profile ([string]$record.path)
+    if ($profile.health_listen_addr -ne "127.0.0.1:$tunnelHealthPort" -or
+        $profile.admin_open_browser -or
+        $profile.credential_available -ne $true -or
+        $profile.api_url -ne "http://127.0.0.1:$apiPort" -or
+        $profile.mcp_module_present -ne $true -or
+        $profile.repository_path_present -ne $true -or
+        $profile.retired_repository_reference_present -ne $false) {
+        throw "Imported Tunnel profile does not match the main-PC runtime paths, local API URL, credential reference, or free loopback port."
+    }
+    if (-not (Test-ApiHealth)) { throw "Local API health is required before starting Tunnel/MCP." }
+    if ((Get-Listeners $tunnelHealthPort).Count -gt 0) { throw "Tunnel health port 18768 is occupied; it was left untouched." }
+    $arguments = @(
+        "run", "--profile", $profileName,
+        "--health.listen-addr", "127.0.0.1:$tunnelHealthPort"
+    )
+    $process = Start-TrackedProcess $tunnelExe $arguments $repoRoot
+    $State.tunnel = New-ProcessRecord $process
+    Write-State $State
+    for ($attempt = 0; $attempt -lt 30; $attempt++) {
+        Start-Sleep -Seconds 1
+        $process.Refresh()
+        if ($process.HasExited) { throw "NovelProduction Tunnel process exited before health became ready." }
+        if ((Get-Listeners $tunnelHealthPort).Count -gt 0 -and (Test-TunnelHealth) -and (Test-TunnelReady)) { return $State }
+    }
+    throw "Tunnel health listener did not become ready within 30 seconds."
+}
+
+function Stop-TrackedProcess([string]$Name, $Record, [string]$ExpectedPath) {
+    if (-not $Record) { return $false }
+    if (-not $Record.pid -or -not $Record.started_utc) {
+        throw "Stored $Name process identity is incomplete; state and processes were left unchanged."
+    }
+    $existingProcess = Get-Process -Id ([int]$Record.pid) -ErrorAction SilentlyContinue
+    if (-not $existingProcess) { return $false }
+    $process = Get-ManagedProcess $Record $ExpectedPath
+    if (-not $process) {
+        throw "Stored $Name process identity no longer matches; the process and state were left unchanged."
+    }
+    $null = & taskkill.exe /PID $process.Id /T 2>$null
+    Start-Sleep -Seconds 3
+    $process.Refresh()
+    if (-not $process.HasExited) {
+        $null = & taskkill.exe /PID $process.Id /T /F 2>$null
+        Start-Sleep -Seconds 2
+        $process.Refresh()
+    }
+    if (-not $process.HasExited) { throw "Managed $Name process tree did not stop." }
+    return $true
+}
+
+$stateReadable = $true
+$stateReadError = $null
+try {
+    $state = Read-State
+} catch {
+    if ($Mode -ne "Status") { throw }
+    $stateReadable = $false
+    $stateReadError = "state_unreadable"
+    $state = [pscustomobject]@{ api = $null; tunnel = $null }
+}
+
+$stopTunnelAction = {
+    Ensure-OperationalDirectories
+    $stopped = Stop-TrackedProcess "Tunnel/MCP" $state.tunnel $tunnelExe
+    $state.tunnel = $null
+    Write-State $state
+    return $stopped
+}
+$stopApiAction = {
+    $stopped = Stop-TrackedProcess "API" $state.api $apiExe
+    $state.api = $null
+    Write-State $state
+    return $stopped
+}
+$startApiAction = { Ensure-OperationalDirectories; $null = Start-Api $state }
+$startTunnelAction = {
+    try {
+        $null = Start-Tunnel $state
+    } catch {
+        Write-State $state
+        throw
+    }
+}
+$testTunnelActive = {
+    if (Get-ManagedProcess $state.tunnel $tunnelExe) { return $true }
+    try { return (@(Get-Listeners $tunnelHealthPort).Count -gt 0) }
+    catch { throw "tunnel_listener_query_unavailable" }
+}
+$restartPreflightAction = { Confirm-RestartPreflight -ApiOnly:$ApiOnly }
+
+switch ($Mode) {
+    "Start" {
+        $null = Invoke-NovelProductionStart -StartApi $startApiAction `
+            -StartTunnel $startTunnelAction -ApiOnly:$ApiOnly
+        if ($ApiOnly) {
+            "API_HEALTHY port=$apiPort data_root=verified-staging"
+        } else {
+            "API_HEALTHY port=$apiPort TUNNEL_LOCAL_HEALTH_LISTENER=127.0.0.1:$tunnelHealthPort"
+        }
+        $observation = Get-StatusObservation $state $true
+        $report = Resolve-NovelProductionStatus -Observation $observation
+        Write-NovelProductionStatus -Report $report -Format "Human"
+        $global:LASTEXITCODE = $report.ExitCode
+    }
+    "Restart" {
+        $null = Invoke-NovelProductionRestart `
+            -Preflight $restartPreflightAction `
+            -StopTunnel $stopTunnelAction -StopApi $stopApiAction `
+            -StartApi $startApiAction -StartTunnel $startTunnelAction `
+            -TestTunnelActive $testTunnelActive -ApiOnly:$ApiOnly
+        Write-Host "[INFO] RESTART=completed API_ONLY=$([bool]$ApiOnly)" -ForegroundColor Cyan
+        $observation = Get-StatusObservation $state $true
+        $report = Resolve-NovelProductionStatus -Observation $observation
+        Write-NovelProductionStatus -Report $report -Format "Human"
+        $global:LASTEXITCODE = $report.ExitCode
+    }
+    "Status" {
+        $observation = Get-StatusObservation $state $stateReadable
+        $report = Resolve-NovelProductionStatus -Observation $observation
+        Write-NovelProductionStatus -Report $report -Format $StatusFormat
+        $global:LASTEXITCODE = $report.ExitCode
+    }
+    "Stop" {
+        $result = Invoke-NovelProductionStop -StopTunnel $stopTunnelAction -StopApi $stopApiAction
+        if ($result.TunnelStopped) {
+            Write-Host "[INFO] Tunnel/MCP stopped by this command." -ForegroundColor Cyan
+        } else {
+            Write-Host "[SKIP] Tunnel/MCP was already stopped." -ForegroundColor DarkGray
+        }
+        if ($result.ApiStopped) {
+            Write-Host "[INFO] API stopped by this command." -ForegroundColor Cyan
+        } else {
+            Write-Host "[SKIP] API was already stopped." -ForegroundColor DarkGray
+        }
+        $global:LASTEXITCODE = 0
+    }
+}

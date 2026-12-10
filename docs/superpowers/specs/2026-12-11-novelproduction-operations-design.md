@@ -25,6 +25,9 @@ that the running Tunnel session or ChatGPT can reach it.
   root; reject unrelated or mixed listener owners.
 - Keep migration paths, state paths, profile contents, credentials, and the
   local runbook out of Git.
+- Track a generic Manager template with explicit local configuration
+  placeholders and a repeatable reapplication procedure; retain the
+  machine-configured Manager as a local untracked asset.
 - Do not restart or stop the running production service during this work.
 - Do not write projects, drafts, or databases. Do not claim external Tunnel or
   ChatGPT connectivity was tested.
@@ -34,7 +37,9 @@ that the running Tunnel session or ChatGPT can reach it.
 `scripts/ops/Manage-NovelProduction.ps1` and
 `docs/runbooks/main-pc-migration.md` are untracked local migration assets. The
 manager contains machine-specific data and migration paths, so the selected
-approach keeps that file local and changes only its command wiring. The
+approach keeps that file local while tracking its generic template and
+reapplication contract. The local script changes only at the operations
+connection points and compatibility checks needed by this implementation. The
 repository has no in-repo consumer of its current key-value Status output.
 
 The existing `project_list` tool makes a read-only API GET. The MCP SDK is
@@ -60,6 +65,24 @@ that interrogates an already-running Tunnel MCP session.
 stops Tunnel/MCP before API and starts API before Tunnel. A failure ends the
 sequence and reports the failed stage. A Tunnel start failure leaves a healthy
 API running, matching the existing Start contract.
+
+Before either stop callback, Restart performs a read-only startup preflight.
+Full Restart validates required runtime paths, recorded staging acceptance,
+the imported profile and credential reference, and current port ownership.
+ApiOnly Restart first checks Tunnel process/listener state; an active Tunnel or
+an unavailable listener query aborts without state or process changes. Once
+Tunnel is confirmed stopped, ApiOnly validates only API startup requirements
+and staging acceptance. The exact `CmdletizationQuery_NotFound,Get-NetTCPConnection`
+result represents an empty listener set; other query failures remain unknown.
+
+Profile inventory uses the tunnel client's `profiles list --json` command.
+The measured client output is an array of `{name,path}` records with absolute
+paths. Parse the JSON as an input object and enumerate records explicitly so
+Windows PowerShell 5.1 does not treat the full array as one record. Inventory
+runs from the checkout root; Python inspection runs from `MCP` and receives the
+profile path as a correctly quoted argv element. The local Manager retains its
+retired-checkout roots in local configuration and rejects matching profile
+references; the tracked template uses a placeholder for those roots.
 
 `Restart -ApiOnly` restarts API only when no managed Tunnel process and no
 listener on the configured Tunnel health port are present. If a Tunnel appears
@@ -89,6 +112,11 @@ degradation, and inability to run required diagnostics.
 The manager stores the result in PowerShell's `$LASTEXITCODE` for the current
 session. A separate PowerShell process can propagate it with `exit
 $LASTEXITCODE` in its `-Command` wrapper.
+
+The tracked template replaces only the staged data root, staging report,
+WebUI dist, state file name, and retired-checkout roots with placeholders. The
+tracked template and its parity test contain no configured machine paths,
+profile contents, or credentials.
 
 ## Verification
 

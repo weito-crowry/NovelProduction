@@ -59,6 +59,7 @@ function Invoke-NovelProductionStart {
 function Invoke-NovelProductionRestart {
     [CmdletBinding()]
     param(
+        [Parameter(Mandatory = $true)][scriptblock]$Preflight,
         [Parameter(Mandatory = $true)][scriptblock]$StopTunnel,
         [Parameter(Mandatory = $true)][scriptblock]$StopApi,
         [Parameter(Mandatory = $true)][scriptblock]$StartApi,
@@ -67,8 +68,29 @@ function Invoke-NovelProductionRestart {
         [switch]$ApiOnly
     )
 
-    if ($ApiOnly -and [bool](& $TestTunnelActive)) {
-        throw "ApiOnly Restart refused because Tunnel appears active. No processes were changed; use a full Restart to restart the pair."
+    if ($ApiOnly) {
+        try {
+            $tunnelActive = [bool](& $TestTunnelActive)
+        } catch {
+            $failureCode = [string]$_.Exception.Message
+            if ($failureCode -notmatch '^tunnel_listener_query_[A-Za-z0-9_.-]{1,64}$') {
+                $failureCode = $_.Exception.GetType().Name
+            }
+            throw "ApiOnly Restart Tunnel activity check failed; no process or state changes were made (cause=$failureCode)."
+        }
+        if ($tunnelActive) {
+            throw "ApiOnly Restart refused because Tunnel appears active. No processes were changed; use a full Restart to restart the pair."
+        }
+    }
+
+    try {
+        $null = & $Preflight
+    } catch {
+        $failureCode = [string]$_.Exception.Message
+        if ($failureCode -notmatch '^(?:restart_preflight|profile_inventory|profile_inspection)_[A-Za-z0-9_.-]{1,64}$') {
+            $failureCode = $_.Exception.GetType().Name
+        }
+        throw "Restart preflight failed (cause=$failureCode); no process or state changes were made."
     }
 
     $stopResult = Invoke-NovelProductionStop -StopTunnel $StopTunnel -StopApi $StopApi
@@ -79,6 +101,47 @@ function Invoke-NovelProductionRestart {
         ApiStarted = $startResult.ApiStarted
         TunnelStarted = $startResult.TunnelStarted
         ApiOnly = $startResult.ApiOnly
+    }
+}
+
+function Resolve-NovelProductionListenerSnapshot {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][ValidateRange(1, 65535)][int]$Port,
+        [Parameter(Mandatory = $true)][scriptblock]$Query
+    )
+
+    try {
+        $connections = @(& $Query)
+    } catch {
+        $errorId = [string]$_.FullyQualifiedErrorId
+        if ($errorId -match '^CmdletizationQuery_NotFound,Get-NetTCPConnection(?:,|$)') {
+            return [pscustomobject]@{
+                Outcome = "ok"
+                PortState = "free"
+                Listeners = @()
+                FailureType = ""
+            }
+        }
+        $failureType = $_.Exception.GetType().Name
+        if ($failureType -notmatch '^[A-Za-z][A-Za-z0-9_.]{0,79}$') { $failureType = "Unknown" }
+        return [pscustomobject]@{
+            Outcome = "unavailable"
+            PortState = "unknown"
+            Listeners = @()
+            FailureType = $failureType
+        }
+    }
+
+    $listeners = @($connections | Where-Object {
+        $null -ne $_ -and $null -ne $_.LocalPort -and [int]$_.LocalPort -eq $Port
+    })
+    $portState = if ($listeners.Count -gt 0) { "occupied" } else { "free" }
+    return [pscustomobject]@{
+        Outcome = "ok"
+        PortState = $portState
+        Listeners = $listeners
+        FailureType = ""
     }
 }
 
@@ -624,6 +687,7 @@ Export-ModuleMember -Function @(
     "Invoke-NovelProductionStart",
     "Invoke-NovelProductionRestart",
     "Resolve-NovelProductionListenerOwner",
+    "Resolve-NovelProductionListenerSnapshot",
     "Invoke-NovelProductionBoundedProcess",
     "Resolve-NovelProductionStatus",
     "Format-NovelProductionStatus",

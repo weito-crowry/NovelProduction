@@ -100,3 +100,33 @@
 - [x] Run the new `Status` read-only on the active service and verify the separate local stdio probe completes `project_list`; verify the external path still says `NOT_CHECKED`.
 - [x] Inspect the Git diff and staging list to confirm the migration runbook and machine-specific settings are absent.
 - [x] Commit tracked code/docs/tests on the task branch, push only that branch, report to TaskHub #608, and set `review_pending`.
+
+---
+
+### Review remediation: PowerShell 5.1 profile inventory, Restart preflight, and reusable manager template
+
+**Files:**
+- Modify locally: `scripts/ops/Manage-NovelProduction.ps1` (remain untracked)
+- Modify: `scripts/ops/NovelProduction.Operations.psm1`
+- Modify: `scripts/ops/tests/Run-OperationsTests.ps1`
+- Create: `scripts/ops/Manage-NovelProduction.ps1.template`
+- Modify: `docs/runbooks/novelproduction-operations.md`
+
+**Behavior:**
+- Parse the Tunnel profile inventory with explicit JSON input so Windows PowerShell 5.1 enumerates its top-level array the same way PowerShell 7 does. The measured client contract returns absolute profile paths under the configured user profile directory; the manager uses the repository root as inventory cwd and the MCP directory for Python inspection.
+- Preserve retired-checkout profile validation through an explicit local config list; the tracked template contains only a placeholder for that list.
+- Run Restart startup preflight before either stop callback. Full Restart checks runtime paths, staged-data acceptance, imported profile execution fields, and credential-reference availability. ApiOnly Restart first refuses an active/unknown Tunnel state and then checks API-only startup requirements.
+- Treat the Tunnel client cmdlet's exact `CmdletizationQuery_NotFound,Get-NetTCPConnection` result as an empty listener set; keep all other query errors as unavailable and fail before Restart mutation.
+- Track a generic placeholder template and a reapplication procedure. Keep the local configured manager, migration runbook, state paths, data roots, and profile/credential values untracked.
+
+**Verification:**
+- Windows PowerShell fixtures cover scalar profile record selection, quoted argument preservation, profile preflight failure before stops, empty listener vs genuine query error, and template/runtime function parity.
+- Run read-only Status from the current PowerShell 7 shell and a normal fresh `powershell.exe`; both must report `LOCAL_HEALTHY`.
+- Do not execute production Start, Stop, or Restart. Verify Restart sequencing with fixture callbacks only.
+
+- [x] Record profile path/JSON/encoding/quoting observations without printing paths or profile values.
+- [x] Add regression fixtures first and confirm the relevant tests fail before implementation.
+- [x] Fix profile inventory enumeration and listener-query classification; add Restart preflight and manager integration.
+- [x] Create a sanitized generic Manager template and document safe reapplication/consistency checks.
+- [x] Run Windows PowerShell tests, Python probe tests, current-shell Status, and ordinary fresh Windows PowerShell Status.
+- [ ] Inspect staged diff for local migration values; commit/push on this branch, report to TaskHub, and return the task to `review_pending`.

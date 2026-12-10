@@ -112,12 +112,42 @@ function Invoke-Case([string]$Name, [scriptblock]$Body) {
 Invoke-Case "Test-RestartStopsAndStartsInRequiredOrder" {
     $events = New-Object 'System.Collections.Generic.List[string]'
     Invoke-NovelProductionRestart `
+        -Preflight { $events.Add("preflight") } `
         -StopTunnel { $events.Add("stop-tunnel"); return $true } `
         -StopApi { $events.Add("stop-api"); return $true } `
         -StartApi { $events.Add("start-api"); return $null } `
         -StartTunnel { $events.Add("start-tunnel"); return $null } `
         -TestTunnelActive { return $false } | Out-Null
-    Assert-Equal ($events -join ",") "stop-tunnel,stop-api,start-api,start-tunnel" "Restart callback order is incorrect"
+    Assert-Equal ($events -join ",") "preflight,stop-tunnel,stop-api,start-api,start-tunnel" "Restart callback order is incorrect"
+}
+
+Invoke-Case "Test-RestartProfilePreflightFailurePreventsStop" {
+    $events = New-Object 'System.Collections.Generic.List[string]'
+    $message = ""
+    try {
+        Invoke-NovelProductionRestart `
+            -Preflight { $events.Add("profile-preflight"); throw "profile_execution_invalid" } `
+            -StopTunnel { $events.Add("stop-tunnel") } `
+            -StopApi { $events.Add("stop-api") } `
+            -StartApi { $events.Add("start-api") } `
+            -StartTunnel { $events.Add("start-tunnel") } `
+            -TestTunnelActive { return $false }
+    } catch { $message = $_.Exception.Message }
+    Assert-Equal ($events -join ",") "profile-preflight" "A profile preflight failure must happen before any stop"
+    Assert-Contains $message "Restart preflight failed" "Restart preflight failure was not identified"
+    Assert-Contains $message "no process or state changes" "Restart preflight must state that no mutation occurred"
+}
+
+Invoke-Case "Test-RestartPreflightSuppressesSecretExceptionText" {
+    $message = ""
+    try {
+        Invoke-NovelProductionRestart `
+            -Preflight { throw "SECRET_CREDENTIAL_VALUE" } `
+            -StopTunnel { } -StopApi { } -StartApi { } -StartTunnel { } `
+            -TestTunnelActive { return $false }
+    } catch { $message = $_.Exception.Message }
+    Assert-NotContains $message "SECRET_CREDENTIAL_VALUE" "Restart preflight exposed exception text"
+    Assert-Contains $message "Restart preflight failed" "Sanitized preflight failure was not reported"
 }
 
 Invoke-Case "Test-StartUsesApiThenTunnel" {
@@ -142,6 +172,7 @@ Invoke-Case "Test-RestartStopsAfterTunnelStopFailure" {
     $message = ""
     try {
         Invoke-NovelProductionRestart `
+            -Preflight { } `
             -StopTunnel { $events.Add("stop-tunnel"); throw "fixture stop failure" } `
             -StopApi { $events.Add("stop-api") } `
             -StartApi { $events.Add("start-api") } `
@@ -157,6 +188,7 @@ Invoke-Case "Test-RestartStopsAfterApiStopFailure" {
     $message = ""
     try {
         Invoke-NovelProductionRestart `
+            -Preflight { } `
             -StopTunnel { $events.Add("stop-tunnel"); return $true } `
             -StopApi { $events.Add("stop-api"); throw "fixture API stop failure" } `
             -StartApi { $events.Add("start-api") } `
@@ -172,6 +204,7 @@ Invoke-Case "Test-RestartStopsAfterApiStartFailure" {
     $message = ""
     try {
         Invoke-NovelProductionRestart `
+            -Preflight { } `
             -StopTunnel { $events.Add("stop-tunnel"); return $true } `
             -StopApi { $events.Add("stop-api"); return $true } `
             -StartApi { $events.Add("start-api"); throw "fixture API start failure" } `
@@ -187,6 +220,7 @@ Invoke-Case "Test-RestartReportsTunnelStartFailureAndLeavesApiRunning" {
     $message = ""
     try {
         Invoke-NovelProductionRestart `
+            -Preflight { } `
             -StopTunnel { $events.Add("stop-tunnel"); return $true } `
             -StopApi { $events.Add("stop-api"); return $true } `
             -StartApi { $events.Add("start-api"); return $null } `
@@ -203,6 +237,7 @@ Invoke-Case "Test-RestartApiOnlyRefusesActiveTunnelWithoutMutations" {
     $message = ""
     try {
         Invoke-NovelProductionRestart `
+            -Preflight { } `
             -StopTunnel { $events.Add("stop-tunnel") } `
             -StopApi { $events.Add("stop-api") } `
             -StartApi { $events.Add("start-api") } `
@@ -213,12 +248,87 @@ Invoke-Case "Test-RestartApiOnlyRefusesActiveTunnelWithoutMutations" {
     Assert-Contains $message "No processes were changed" "ApiOnly refusal is not explicit"
 }
 
+Invoke-Case "Test-RestartApiOnlyKeepsStoppedTunnelStopped" {
+    $events = New-Object 'System.Collections.Generic.List[string]'
+    $result = Invoke-NovelProductionRestart `
+        -Preflight { $events.Add("preflight") } `
+        -StopTunnel { $events.Add("stop-tunnel"); return $false } `
+        -StopApi { $events.Add("stop-api"); return $true } `
+        -StartApi { $events.Add("start-api") } `
+        -StartTunnel { $events.Add("start-tunnel") } `
+        -TestTunnelActive { $events.Add("tunnel-check"); return $false } -ApiOnly
+    Assert-Equal ($events -join ",") "tunnel-check,preflight,stop-tunnel,stop-api,start-api" `
+        "ApiOnly Restart must check Tunnel before preflight and must not start Tunnel"
+    Assert-Equal $result.ApiOnly $true "ApiOnly Restart result flag is incorrect"
+    Assert-Equal $result.TunnelStarted $false "ApiOnly Restart must leave Tunnel stopped"
+}
+
+Invoke-Case "Test-RestartApiOnlyListenerQueryErrorFailsBeforeMutation" {
+    $events = New-Object 'System.Collections.Generic.List[string]'
+    $message = ""
+    try {
+        Invoke-NovelProductionRestart `
+            -Preflight { $events.Add("preflight") } `
+            -StopTunnel { $events.Add("stop-tunnel") } `
+            -StopApi { $events.Add("stop-api") } `
+            -StartApi { $events.Add("start-api") } `
+            -StartTunnel { $events.Add("start-tunnel") } `
+            -TestTunnelActive { throw "tunnel_listener_query_unavailable" } -ApiOnly
+    } catch { $message = $_.Exception.Message }
+    Assert-Equal $events.Count 0 "A Tunnel listener query error must not be treated as a free port"
+    Assert-Contains $message "tunnel_listener_query_unavailable" "Listener query failure was not surfaced"
+}
+
+Invoke-Case "Test-ListenerSnapshotTreatsNoMatchAsFree" {
+    $errorRecord = New-Object System.Management.Automation.ErrorRecord(
+        ([InvalidOperationException]::new("no listener matches the requested port")),
+        "CmdletizationQuery_NotFound,Get-NetTCPConnection",
+        [System.Management.Automation.ErrorCategory]::ObjectNotFound,
+        $null
+    )
+    $snapshot = Resolve-NovelProductionListenerSnapshot -Port 18768 -Query { throw $errorRecord }
+    Assert-Equal $snapshot.Outcome "ok" "The exact TCP query no-match result should be a successful empty observation"
+    Assert-Equal $snapshot.PortState "free" "An empty listener query should report a free port"
+    Assert-Equal $snapshot.Listeners.Count 0 "An empty listener query should return no listeners"
+}
+
+Invoke-Case "Test-ListenerSnapshotKeepsRealQueryErrorsUnavailable" {
+    $snapshot = Resolve-NovelProductionListenerSnapshot -Port 18768 -Query {
+        throw [System.IO.IOException]::new("fixture query failure")
+    }
+    Assert-Equal $snapshot.Outcome "unavailable" "A real listener query error must stay distinct from an empty result"
+    Assert-Equal $snapshot.PortState "unknown" "A failed listener query must not claim the port is free"
+    Assert-Equal $snapshot.FailureType "IOException" "The listener failure summary should retain only the exception type"
+}
+
+Invoke-Case "Test-ListenerSnapshotFiltersPortFromSuccessfulQuery" {
+    $connections = @(
+        [pscustomobject]@{ LocalPort = 18768; OwningProcess = 100 },
+        [pscustomobject]@{ LocalPort = 80; OwningProcess = 200 }
+    )
+    $snapshot = Resolve-NovelProductionListenerSnapshot -Port 18768 -Query { $connections }
+    Assert-Equal $snapshot.Outcome "ok" "A successful listener inventory should be usable"
+    Assert-Equal $snapshot.PortState "occupied" "A matching listener should report an occupied port"
+    Assert-Equal $snapshot.Listeners.Count 1 "Only listeners for the requested port should be returned"
+}
+
 Invoke-Case "Test-BoundedProcessReturnsOutput" {
     $cmd = Join-Path $env:SystemRoot "System32\cmd.exe"
     $result = Invoke-NovelProductionBoundedProcess -FilePath $cmd `
         -Arguments @("/d", "/c", "echo", "bounded-output") -TimeoutSeconds 3
     Assert-Equal $result.Outcome "ok" "Bounded command did not complete"
     Assert-Contains $result.StandardOutput "bounded-output" "Bounded command output was lost"
+}
+
+Invoke-Case "Test-BoundedProcessPreservesQuotedProfilePathArgument" {
+    $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
+    $python = Join-Path $repo "MCP\.venv\Scripts\python.exe"
+    $argument = 'C:\fixture root\profile "quoted" and spaced.yaml'
+    $code = 'import sys; raise SystemExit(0 if sys.argv[1] == sys.argv[2] else 91)'
+    $result = Invoke-NovelProductionBoundedProcess -FilePath $python `
+        -Arguments @("-c", $code, $argument, $argument) -TimeoutSeconds 3
+    Assert-Equal $result.Outcome "ok" "The bounded process did not preserve a quoted profile path"
+    Assert-Equal $result.ExitCode 0 "The profile path argument changed during Windows command-line quoting"
 }
 
 Invoke-Case "Test-BoundedProcessTimesOutAndKillsTree" {
@@ -439,6 +549,141 @@ Invoke-Case "Test-ManagerImportsTrackedOperationsModule" {
     }, $true))
     Assert-True ($imports.Count -gt 0 -and $modulePath.Count -gt 0) `
         "Manager does not import the tracked operations module"
+}
+
+Invoke-Case "Test-ManagerProfileInventorySelectsScalarRecordOnWindowsPowerShell" {
+    $managerPath = Join-Path $PSScriptRoot "..\Manage-NovelProduction.ps1"
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($managerPath, [ref]$tokens, [ref]$parseErrors)
+    $definition = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -eq "Get-ProfileRecord"
+    }, $true) | Select-Object -First 1)[0]
+    Assert-True ($null -ne $definition) "Get-ProfileRecord function is missing"
+    $profileJson = @(
+        [pscustomobject]@{ name = "other-profile"; path = "C:\fixture\other.yaml" },
+        [pscustomobject]@{ name = "novel-production"; path = "C:\fixture root\novel production.yaml" }
+    ) | ConvertTo-Json -Compress
+    $runner = {
+        param($FunctionDefinition, $InventoryJson)
+        $script:tunnelExe = "fixture-client.exe"
+        $script:repoRoot = "C:\fixture-repo"
+        $script:profileName = "novel-production"
+        function Invoke-NovelProductionBoundedProcess {
+            param($FilePath, $Arguments, $TimeoutSeconds, $WorkingDirectory)
+            return [pscustomobject]@{ Outcome = "ok"; StandardOutput = $InventoryJson }
+        }
+        . $FunctionDefinition
+        $record = Get-ProfileRecord
+        return [pscustomobject]@{
+            Type = $record.GetType().FullName
+            Name = $record.name
+            Path = $record.path
+        }
+    }
+    $record = & $runner ([scriptblock]::Create($definition.Extent.Text)) $profileJson
+    Assert-Equal $record.Type "System.Management.Automation.PSCustomObject" `
+        "The selected profile must be one record, not the inventory array"
+    Assert-Equal $record.Name "novel-production" "The inventory selected the wrong profile"
+    Assert-Equal $record.Path "C:\fixture root\novel production.yaml" `
+        "The selected absolute profile path was changed"
+}
+
+Invoke-Case "Test-ManagerRestartsWithReadOnlyPreflightCallback" {
+    $managerPath = Join-Path $PSScriptRoot "..\Manage-NovelProduction.ps1"
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($managerPath, [ref]$tokens, [ref]$parseErrors)
+    $restartArm = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.SwitchStatementAst] -and
+            $node.Clauses -and $node.Extent.Text -match '"Restart"'
+    }, $true) | Select-Object -First 1)[0]
+    Assert-True ($null -ne $restartArm) "Restart switch arm is missing"
+    Assert-Contains $restartArm.Extent.Text "-Preflight `$restartPreflightAction" `
+        "Restart does not pass the read-only preflight into the shared lifecycle helper"
+    $preflight = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and
+            $node.Extent.Text -match 'Confirm-RestartPreflight'
+    }, $true))
+    Assert-True ($preflight.Count -gt 0) "Restart preflight callback is missing"
+}
+
+Invoke-Case "Test-RealProfilePreflightFailureDoesNotStopManagedServices" {
+    $managerPath = Join-Path $PSScriptRoot "..\Manage-NovelProduction.ps1"
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($managerPath, [ref]$tokens, [ref]$parseErrors)
+    $definition = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -eq "Confirm-RestartPreflight"
+    }, $true) | Select-Object -First 1)[0]
+    Assert-True ($null -ne $definition) "Confirm-RestartPreflight function is missing"
+    $runner = {
+        param($FunctionDefinition)
+        $apiExe = "api.exe"; $mcpPython = "python.exe"; $tunnelExe = "tunnel.exe"
+        $dataRoot = "data"; $stageReport = "stage.json"; $webuiDist = "webui"
+        $apiPort = 18767; $tunnelHealthPort = 18768
+        $state = [pscustomobject]@{ api = $null; tunnel = $null }
+        function Test-Path { return $true }
+        function Confirm-StagedData { return $null }
+        function Get-ProfileRecord { return [pscustomobject]@{ path = "C:\fixture profile.yaml" } }
+        function Inspect-Profile {
+            return [pscustomobject]@{
+                health_listen_addr = "127.0.0.1:18768"
+                admin_open_browser = $false
+                credential_available = $false
+                api_url = "http://127.0.0.1:18767"
+                mcp_module_present = $true
+                repository_path_present = $true
+                retired_repository_reference_present = $false
+            }
+        }
+        . $FunctionDefinition
+        $events = New-Object 'System.Collections.Generic.List[string]'
+        $message = ""
+        try {
+            Invoke-NovelProductionRestart `
+                -Preflight { Confirm-RestartPreflight } `
+                -StopTunnel { $events.Add("stop-tunnel") } `
+                -StopApi { $events.Add("stop-api") } `
+                -StartApi { $events.Add("start-api") } `
+                -StartTunnel { $events.Add("start-tunnel") } `
+                -TestTunnelActive { return $false }
+        } catch { $message = $_.Exception.Message }
+        return [pscustomobject]@{ Events = @($events.ToArray()); Message = $message }
+    }
+    $result = & $runner ([scriptblock]::Create($definition.Extent.Text))
+    Assert-Equal $result.Events.Count 0 "An invalid imported profile must not stop the running API or Tunnel"
+    Assert-Contains $result.Message "cause=restart_preflight_profile_invalid" `
+        "Profile preflight failure must identify the sanitized profile cause"
+}
+
+Invoke-Case "Test-TrackedManagerTemplateHasSanitizedConfigAndMatchingOperations" {
+    $managerPath = Join-Path $PSScriptRoot "..\Manage-NovelProduction.ps1"
+    $templatePath = Join-Path $PSScriptRoot "..\Manage-NovelProduction.ps1.template"
+    Assert-True (Test-Path -LiteralPath $templatePath -PathType Leaf) "Generic Manager template is missing"
+    $templateText = Get-Content -LiteralPath $templatePath -Raw
+    Assert-True ($templateText -match '<CONFIGURE_[A-Z0-9_]+>') "Template lacks explicit local configuration placeholders"
+    Assert-Equal ([regex]::Matches($templateText, '<CONFIGURE_[A-Z0-9_]+>').Count) 5 `
+        "Template should expose only the five local configuration values"
+    Assert-True ($templateText -notmatch '(?im)^[A-Z]:\\(?:NP-Migration|NovelProduction-Migration-Prep|Users)\\') `
+        "Template contains a machine-specific absolute path"
+    $managerTokens = $null; $managerErrors = $null; $templateTokens = $null; $templateErrors = $null
+    $managerAst = [System.Management.Automation.Language.Parser]::ParseFile($managerPath, [ref]$managerTokens, [ref]$managerErrors)
+    $templateAst = [System.Management.Automation.Language.Parser]::ParseFile($templatePath, [ref]$templateTokens, [ref]$templateErrors)
+    Assert-Equal @($managerErrors).Count 0 "Local Manager has a parse error"
+    Assert-Equal @($templateErrors).Count 0 "Generic Manager template has a parse error"
+    foreach ($name in @("Get-ProfileRecord", "Inspect-Profile", "Confirm-StagedData", "Confirm-RestartPreflight", "Get-Listeners", "Get-ListenerOwnerState", "Start-Api", "Start-Tunnel")) {
+        $local = @($managerAst.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true) | Select-Object -First 1)[0]
+        $generic = @($templateAst.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true) | Select-Object -First 1)[0]
+        Assert-True ($null -ne $local -and $null -ne $generic) "Manager template parity is missing function $name"
+        Assert-Equal $generic.Extent.Text $local.Extent.Text "Template function $name is out of sync with the local Manager"
+    }
 }
 
 Invoke-Case "Test-ManagerStopRejectsMismatchedProcessIdentity" {
