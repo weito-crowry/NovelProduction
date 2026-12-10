@@ -1,0 +1,66 @@
+# NovelProduction 運用コマンド
+
+このRunbookは、checkout内のローカル運用scriptを使う担当者向けです。コマンドはcheckoutのルートでWindows PowerShellから実行してください。
+
+## 起動・停止・再起動
+
+```powershell
+& ".\scripts\ops\Manage-NovelProduction.ps1" -Mode Start
+& ".\scripts\ops\Manage-NovelProduction.ps1" -Mode Start -ApiOnly
+& ".\scripts\ops\Manage-NovelProduction.ps1" -Mode Stop
+& ".\scripts\ops\Manage-NovelProduction.ps1" -Mode Restart
+```
+
+`Start`はAPI、続いてTunnel/MCPを起動します。`Start -ApiOnly`はAPIだけを起動します。`Stop`と通常の`Restart`はTunnel/MCP、APIの順に停止し、起動時はAPI、Tunnel/MCPの順です。Tunnel停止、API停止、API起動のいずれかが失敗した場合、後続段階は実行されません。Tunnel起動だけが失敗した場合、先に起動したAPIは稼働したままです。失敗表示には段階名と、後続動作を行わなかったことを含みます。
+
+`Restart -ApiOnly`は、登録済みTunnelプロセスまたはTunnelのhealth port listenerが稼働中なら、プロセスや状態ファイルを変更せずに拒否します。Tunnelが停止済みで古い状態記録だけが残っている場合はその記録を整理し、APIだけを再起動します。Tunnelは起動しません。Tunnelも再起動したい場合は通常の`Restart`を使います。
+
+停止時は「このコマンドで停止」と、対象が既に停止していた場合の`SKIP`表示を区別します。記録されたPIDが別プロセスに再利用されているなど、実体のパスまたは開始時刻が記録と一致しない場合は停止せず、状態も消去せずに失敗します。
+
+## Status
+
+```powershell
+& ".\scripts\ops\Manage-NovelProduction.ps1" -Mode Status
+& ".\scripts\ops\Manage-NovelProduction.ps1" -Mode Status -StatusFormat MachineReadable
+& ".\scripts\ops\Manage-NovelProduction.ps1" -Mode Status -StatusFormat Legacy
+$LASTEXITCODE
+```
+
+既定のHuman形式は色付きの`PASS`、`FAIL`、`SKIP`、`INFO`を表示します。色が使えない環境でも各行に文字ラベルを残します。MachineReadableはJSON、Legacyは旧キー形式です。LegacyではAPI portが期待どおり使用中の場合も`API_PORT_FREE=False`になります。新しい出力に移行する場合は`API_PORT`の判定を使ってください。
+
+総合状態と終了コードは次のとおりです。
+
+| 終了コード | 総合状態 | 意味 |
+| --- | --- | --- |
+| 0 | `STOPPED` | 管理対象のAPI/Tunnelは停止し、対象portも空いている |
+| 0 | `API_ONLY` | APIのhealthとローカルMCP read-only probeが成功し、Tunnelは停止 |
+| 0 | `LOCAL_HEALTHY` | API/Tunnelのローカル診断、profile確認、別stdio子の`project_list`が成功 |
+| 1 | `DEGRADED` | プロセス、port、health、profile、またはMCP実呼び出しで異常を観測 |
+| 2 | `DIAGNOSTIC_UNAVAILABLE` | 必要な診断を完了できず、健全性を確認できない |
+
+同じPowerShellセッションでの`$LASTEXITCODE`がStatusの終了コードです。別のPowerShellプロセスのOS終了コードとして受け取る場合は、次のように子プロセス内で伝播してください。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '& ".\scripts\ops\Manage-NovelProduction.ps1" -Mode Status -StatusFormat MachineReadable; exit $LASTEXITCODE'
+```
+
+## Statusが確認する範囲
+
+Statusは状態ファイル、プロセス実体、listener所有者、profileの実行構成とcredential referenceの有無、APIのHTTP応答、Tunnelの`healthz`/`readyz`を読み取ります。credential値やproject本文は出力しません。ログの場所と、該当する場合は原因層・エラー分類を表示します。
+
+profileの登録元と異なるWindows PowerShellプロセスから実行したとき、profile inventoryは成功しても参照ファイルを開けず`cause=profile_inspection_process_FileNotFoundError`となる場合があります。その場合はこの表示を診断不能として扱い、profileを登録した既存のPowerShellセッションからStatusを実行してください。profile値やパスを出力して調べる必要はありません。
+
+API healthが成功した場合、MCP SDKを使う別のローカルstdio子プロセスを起動し、`initialize`、`tools/list`、read-onlyの`project_list`を実行します。この子は各MCP操作を最大10秒待ち、子プロセス全体は最大16秒で終了・cleanupします。このprobeは稼働中TunnelのMCPセッションを検査しません。ChatGPT経由の疎通は常に`EXTERNAL_CONNECTIVITY=NOT_CHECKED`です。Tunnel `readyz`のPASSだけで`project_list`やChatGPT接続の成功とは判定しません。
+
+Statusとstdio `project_list`は診断用のread-onlyです。プロジェクト、小説Draft、DBへの書き込みは行いません。ログ出力はprobe子プロセス内で無効化します。Statusを実行しただけではサービスを再起動しません。
+
+## Status後に明示的な再起動を行う
+
+サービス停止を伴うため、実際の再起動が必要なメンテナンス時だけ、次のコマンドを実行してください。
+
+```powershell
+& ".\scripts\ops\Manage-NovelProduction.ps1" -Mode Restart
+$LASTEXITCODE
+```
+
+この操作はTunnel/MCPを先に停止し、その後APIを停止して、API、Tunnel/MCPの順に起動します。操作後のStatusがChatGPT外部経路を保証するものではありません。
