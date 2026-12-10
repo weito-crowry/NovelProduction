@@ -129,4 +129,4 @@
 - [x] Fix profile inventory enumeration and listener-query classification; add Restart preflight and manager integration.
 - [x] Create a sanitized generic Manager template and document safe reapplication/consistency checks.
 - [x] Run Windows PowerShell tests, Python probe tests, current-shell Status, and ordinary fresh Windows PowerShell Status.
-- [ ] Inspect staged diff for local migration values; commit/push on this branch, report to TaskHub, and return the task to `review_pending`.
+- [x] Inspect staged diff for local migration values; commit/push on this branch, report to TaskHub, and return the task to `review_pending`.
