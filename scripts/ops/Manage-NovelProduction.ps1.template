@@ -228,6 +228,11 @@ function Confirm-RestartPreflight([switch]$ApiOnly) {
         }
     }
     Confirm-StagedData
+
+    $apiManaged = Get-ManagedProcess $state.api $apiExe
+    $apiOwnerState = Get-ListenerOwnerState $apiPort $apiManaged
+    if ($apiOwnerState -eq "other") { throw "restart_preflight_port_owned_by_untracked_process" }
+    if ($apiOwnerState -eq "unavailable") { throw "restart_preflight_listener_query_unavailable" }
     if ($ApiOnly) { return }
 
     $record = Get-ProfileRecord
@@ -243,16 +248,10 @@ function Confirm-RestartPreflight([switch]$ApiOnly) {
         throw "restart_preflight_profile_invalid"
     }
 
-    foreach ($port in @($apiPort, $tunnelHealthPort)) {
-        $managed = if ($port -eq $apiPort) {
-            Get-ManagedProcess $state.api $apiExe
-        } else {
-            Get-ManagedProcess $state.tunnel $tunnelExe
-        }
-        $ownerState = Get-ListenerOwnerState $port $managed
-        if ($ownerState -eq "other") { throw "restart_preflight_port_owned_by_untracked_process" }
-        if ($ownerState -eq "unavailable") { throw "restart_preflight_listener_query_unavailable" }
-    }
+    $tunnelManaged = Get-ManagedProcess $state.tunnel $tunnelExe
+    $tunnelOwnerState = Get-ListenerOwnerState $tunnelHealthPort $tunnelManaged
+    if ($tunnelOwnerState -eq "other") { throw "restart_preflight_port_owned_by_untracked_process" }
+    if ($tunnelOwnerState -eq "unavailable") { throw "restart_preflight_listener_query_unavailable" }
 }
 
 function Get-ApiHealthObservation {

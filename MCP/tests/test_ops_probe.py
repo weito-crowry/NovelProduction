@@ -12,7 +12,6 @@ from typing import Any
 
 from novel_mcp.ops_probe import probe_stdio
 
-
 _FAKE_SERVER = textwrap.dedent(
     r"""
     import json
@@ -70,9 +69,18 @@ _FAKE_SERVER = textwrap.dedent(
                 })
                 continue
             payload = (
-                {"ok": False, "error": {"code": "BACKEND_UNAVAILABLE", "message": "SECRET_DOMAIN_BODY"}}
+                {
+                    "ok": False,
+                    "error": {
+                        "code": "BACKEND_UNAVAILABLE",
+                        "message": "SECRET_DOMAIN_BODY",
+                    },
+                }
                 if mode == "domain-error"
-                else {"ok": True, "data": {"projects": [{"project_id": "SECRET_PROJECT_ID"}]}}
+                else {
+                    "ok": True,
+                    "data": {"projects": [{"project_id": "SECRET_PROJECT_ID"}]},
+                }
             )
             send({
                 "jsonrpc": "2.0",
@@ -89,7 +97,9 @@ _FAKE_SERVER = textwrap.dedent(
 )
 
 
-def _run_fixture(tmp_path: Path, mode: str, timeout_seconds: float = 1.0) -> dict[str, Any]:
+def _run_fixture(
+    tmp_path: Path, mode: str, timeout_seconds: float = 1.0
+) -> dict[str, Any]:
     return asyncio.run(
         probe_stdio(
             api_url="http://127.0.0.1:1",
@@ -118,7 +128,9 @@ def test_probe_returns_ok_after_initialize_list_and_read_only_project_list(
     assert "SECRET_PROJECT_ID" not in json.dumps(result)
     methods = [
         json.loads(line)["method"]
-        for line in (tmp_path / "methods.jsonl").read_text(encoding="utf-8").splitlines()
+        for line in (tmp_path / "methods.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
     ]
     assert methods.index("initialize") < methods.index("notifications/initialized")
     assert methods.index("notifications/initialized") < methods.index("tools/list")

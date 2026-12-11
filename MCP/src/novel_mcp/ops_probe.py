@@ -8,7 +8,7 @@ import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO, cast
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -37,7 +37,7 @@ def _payload(result: Any) -> dict[str, Any] | None:
             continue
         try:
             value = json.loads(text)
-        except (TypeError, json.JSONDecodeError):
+        except TypeError, json.JSONDecodeError:
             continue
         if isinstance(value, dict):
             return value
@@ -112,7 +112,10 @@ async def probe_stdio(
 
     try:
         with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as errlog:
-            async with stdio_client(parameters, errlog=errlog) as (read, write):
+            async with stdio_client(parameters, errlog=cast(TextIO, errlog)) as (
+                read,
+                write,
+            ):
                 async with ClientSession(
                     read,
                     write,
@@ -129,7 +132,9 @@ async def probe_stdio(
                     )
                     tools = getattr(listed, "tools", ())
                     tool_count = len(tools)
-                    if not any(getattr(tool, "name", None) == "project_list" for tool in tools):
+                    if not any(
+                        getattr(tool, "name", None) == "project_list" for tool in tools
+                    ):
                         return {
                             "outcome": "tool_missing",
                             "phase": phase,

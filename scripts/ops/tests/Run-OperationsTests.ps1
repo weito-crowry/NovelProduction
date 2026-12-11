@@ -630,6 +630,8 @@ Invoke-Case "Test-RealProfilePreflightFailureDoesNotStopManagedServices" {
         $apiPort = 18767; $tunnelHealthPort = 18768
         $state = [pscustomobject]@{ api = $null; tunnel = $null }
         function Test-Path { return $true }
+        function Get-ManagedProcess { return $null }
+        function Get-ListenerOwnerState { return "free" }
         function Confirm-StagedData { return $null }
         function Get-ProfileRecord { return [pscustomobject]@{ path = "C:\fixture profile.yaml" } }
         function Inspect-Profile {
@@ -661,6 +663,62 @@ Invoke-Case "Test-RealProfilePreflightFailureDoesNotStopManagedServices" {
     Assert-Equal $result.Events.Count 0 "An invalid imported profile must not stop the running API or Tunnel"
     Assert-Contains $result.Message "cause=restart_preflight_profile_invalid" `
         "Profile preflight failure must identify the sanitized profile cause"
+}
+
+Invoke-Case "Test-ApiOnlyRestartPreflightChecksApiPortBeforeAnyStop" {
+    $managerPath = Join-Path $PSScriptRoot "..\Manage-NovelProduction.ps1"
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($managerPath, [ref]$tokens, [ref]$parseErrors)
+    $definition = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -eq "Confirm-RestartPreflight"
+    }, $true) | Select-Object -First 1)[0]
+    Assert-True ($null -ne $definition) "Confirm-RestartPreflight function is missing"
+    $runner = {
+        param($FunctionDefinition)
+        $apiExe = "api.exe"; $mcpPython = "python.exe"; $tunnelExe = "tunnel.exe"
+        $dataRoot = "data"; $stageReport = "stage.json"; $webuiDist = "webui"
+        $apiPort = 18767; $tunnelHealthPort = 18768
+        $state = [pscustomobject]@{
+            api = $null
+            tunnel = $null
+            checkedPorts = New-Object 'System.Collections.Generic.List[int]'
+        }
+        function Test-Path { return $true }
+        function Confirm-StagedData { return $null }
+        function Get-ManagedProcess { return $null }
+        function Get-ListenerOwnerState([int]$Port, $ManagedProcess) {
+            $state.checkedPorts.Add($Port)
+            if ($Port -eq $apiPort) { return "other" }
+            return "free"
+        }
+        function Get-ProfileRecord { throw "ApiOnly Restart must not inspect the Tunnel profile" }
+        . $FunctionDefinition
+        $events = New-Object 'System.Collections.Generic.List[string]'
+        $message = ""
+        try {
+            Invoke-NovelProductionRestart `
+                -Preflight { Confirm-RestartPreflight -ApiOnly } `
+                -StopTunnel { $events.Add("stop-tunnel") } `
+                -StopApi { $events.Add("stop-api") } `
+                -StartApi { $events.Add("start-api") } `
+                -StartTunnel { $events.Add("start-tunnel") } `
+                -TestTunnelActive { return $false } -ApiOnly
+        } catch { $message = $_.Exception.Message }
+        return [pscustomobject]@{
+            Events = @($events.ToArray())
+            Message = $message
+            CheckedPorts = @($state.checkedPorts.ToArray())
+        }
+    }
+    $result = & $runner ([scriptblock]::Create($definition.Extent.Text))
+    Assert-Equal $result.CheckedPorts.Count 1 "ApiOnly Restart should inspect only the API port"
+    Assert-Equal $result.CheckedPorts[0] 18767 "ApiOnly Restart did not inspect the API port"
+    Assert-Contains $result.Message "cause=restart_preflight_port_owned_by_untracked_process" `
+        "An untracked API port owner must fail ApiOnly Restart preflight"
+    Assert-Equal $result.Events.Count 0 "An occupied API port must not stop or start either service"
 }
 
 Invoke-Case "Test-TrackedManagerTemplateHasSanitizedConfigAndMatchingOperations" {
