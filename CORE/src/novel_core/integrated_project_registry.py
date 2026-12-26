@@ -10,23 +10,24 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
-SCHEMA_VERSION = 1
+from novel_core._integrated_project_registry_schema import (
+    SCHEMA_VERSION,
+)
+from novel_core._integrated_project_registry_schema import (
+    create_schema as _create_schema,
+)
+from novel_core._integrated_project_registry_schema import (
+    has_user_schema_objects as _has_user_schema_objects,
+)
+from novel_core._integrated_project_registry_schema import (
+    schema_validation_error as _schema_validation_error,
+)
+from novel_core._integrated_project_registry_schema import (
+    schema_version as _schema_version,
+)
+
 _BUSY_TIMEOUT_MS = 5_000
 _NOVEL_SLUG_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$", re.ASCII)
-_EXPECTED_COLUMNS: dict[str, tuple[str, ...]] = {
-    "archive_project_links": (
-        "integrated_project_id",
-        "workspace_id",
-        "archive_project_uuid",
-    ),
-    "archive_workspaces": ("workspace_id", "root_path"),
-    "integrated_projects": (
-        "integrated_project_id",
-        "created_at",
-        "updated_at",
-    ),
-    "novel_project_links": ("integrated_project_id", "novel_slug"),
-}
 
 
 class RegistryError(RuntimeError):
@@ -93,23 +94,23 @@ class IntegratedProjectRegistry:
         connection = self._open_connection(allow_create=True)
         try:
             connection.execute("BEGIN IMMEDIATE")
-            version = self._schema_version(connection)
+            version = _schema_version(connection)
             if version == SCHEMA_VERSION:
-                self._validate_schema(connection)
+                self._assert_schema_valid(connection)
                 connection.commit()
                 return
             if version != 0:
                 raise UnsupportedRegistrySchemaVersionError(
                     f"unsupported registry schema version: {version}"
                 )
-            if self._user_objects(connection):
+            if _has_user_schema_objects(connection):
                 raise RegistrySchemaError(
                     "unversioned registry database contains schema objects"
                 )
 
-            self._create_schema(connection)
+            _create_schema(connection)
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            self._validate_schema(connection)
+            self._assert_schema_valid(connection)
             connection.commit()
         except Exception:
             if connection.in_transaction:
@@ -446,85 +447,22 @@ class IntegratedProjectRegistry:
             connection.close()
             raise
 
-    @staticmethod
-    def _schema_version(connection: sqlite3.Connection) -> int:
-        row = connection.execute("PRAGMA user_version").fetchone()
-        return int(row[0])
-
-    @staticmethod
-    def _user_objects(connection: sqlite3.Connection) -> tuple[str, ...]:
-        rows = connection.execute(
-            "SELECT name FROM sqlite_master "
-            "WHERE type IN ('table', 'view', 'trigger', 'index') "
-            "AND name NOT LIKE 'sqlite_%' ORDER BY name"
-        ).fetchall()
-        return tuple(str(row["name"]) for row in rows)
-
     @classmethod
     def _assert_initialized(cls, connection: sqlite3.Connection) -> None:
-        version = cls._schema_version(connection)
+        version = _schema_version(connection)
         if version == 0:
             raise RegistryNotInitializedError("integrated registry is not initialized")
         if version != SCHEMA_VERSION:
             raise UnsupportedRegistrySchemaVersionError(
                 f"unsupported registry schema version: {version}"
             )
-        cls._validate_schema(connection)
-
-    @classmethod
-    def _validate_schema(cls, connection: sqlite3.Connection) -> None:
-        actual_tables = {
-            str(row["name"])
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table' "
-                "AND name NOT LIKE 'sqlite_%'"
-            ).fetchall()
-        }
-        if actual_tables != set(_EXPECTED_COLUMNS):
-            raise RegistrySchemaError("registry tables do not match schema version 1")
-        for table_name, expected_columns in _EXPECTED_COLUMNS.items():
-            rows = connection.execute(f"PRAGMA table_info({table_name})").fetchall()
-            actual_columns = tuple(str(row["name"]) for row in rows)
-            if actual_columns != expected_columns:
-                raise RegistrySchemaError(
-                    f"registry table {table_name} does not match schema version 1"
-                )
+        cls._assert_schema_valid(connection)
 
     @staticmethod
-    def _create_schema(connection: sqlite3.Connection) -> None:
-        connection.execute(
-            """CREATE TABLE integrated_projects (
-                integrated_project_id TEXT PRIMARY KEY NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )"""
-        )
-        connection.execute(
-            """CREATE TABLE archive_workspaces (
-                workspace_id TEXT PRIMARY KEY NOT NULL,
-                root_path TEXT NOT NULL UNIQUE
-            )"""
-        )
-        connection.execute(
-            """CREATE TABLE archive_project_links (
-                integrated_project_id TEXT PRIMARY KEY NOT NULL
-                    REFERENCES integrated_projects(integrated_project_id)
-                    ON DELETE CASCADE,
-                workspace_id TEXT NOT NULL
-                    REFERENCES archive_workspaces(workspace_id)
-                    ON DELETE RESTRICT,
-                archive_project_uuid TEXT NOT NULL,
-                UNIQUE(workspace_id, archive_project_uuid)
-            )"""
-        )
-        connection.execute(
-            """CREATE TABLE novel_project_links (
-                integrated_project_id TEXT PRIMARY KEY NOT NULL
-                    REFERENCES integrated_projects(integrated_project_id)
-                    ON DELETE CASCADE,
-                novel_slug TEXT NOT NULL UNIQUE
-            )"""
-        )
+    def _assert_schema_valid(connection: sqlite3.Connection) -> None:
+        error = _schema_validation_error(connection)
+        if error is not None:
+            raise RegistrySchemaError(error)
 
     @staticmethod
     def _get_project(
