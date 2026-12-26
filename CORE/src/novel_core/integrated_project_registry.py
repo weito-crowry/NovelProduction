@@ -58,6 +58,10 @@ class RegistryConflictError(RegistryError):
     """Raised when a link would claim an identity already used elsewhere."""
 
 
+class RegistryScopeViolationError(RegistryConflictError):
+    """Raised when registration requires an explicit attach operation."""
+
+
 @dataclass(frozen=True, slots=True)
 class ArchiveWorkspace:
     workspace_id: str
@@ -167,6 +171,19 @@ class IntegratedProjectRegistry:
             )
             return ArchiveWorkspace(selected_id, normalized_path)
 
+    def get_workspace(self, workspace_id: str) -> ArchiveWorkspace:
+        """Read a registered workspace without inspecting its filesystem."""
+        selected_id = _validate_uuid(workspace_id, "workspace_id")
+        with self._read_connection() as connection:
+            row = connection.execute(
+                "SELECT workspace_id, root_path FROM archive_workspaces "
+                "WHERE workspace_id = ?",
+                (selected_id,),
+            ).fetchone()
+            if row is None:
+                raise ArchiveWorkspaceNotFoundError("archive workspace not found")
+            return ArchiveWorkspace(str(row["workspace_id"]), str(row["root_path"]))
+
     def register_project(
         self,
         *,
@@ -180,107 +197,30 @@ class IntegratedProjectRegistry:
         identity. Adding a missing side to an existing identity requires one
         of the explicit attach methods.
         """
-        if (archive_workspace_id is None) != (archive_project_uuid is None):
-            raise ValueError(
-                "archive_workspace_id and archive_project_uuid must be paired"
-            )
-        if archive_workspace_id is None and novel_slug is None:
-            raise ValueError("at least one Archive or Novel reference is required")
+        from novel_core._integrated_project_registry_operations import register_project
 
-        selected_workspace_id = (
-            None
-            if archive_workspace_id is None
-            else _validate_uuid(archive_workspace_id, "archive_workspace_id")
-        )
-        selected_archive_uuid = (
-            None
-            if archive_project_uuid is None
-            else _validate_uuid(archive_project_uuid, "archive_project_uuid")
-        )
-        selected_novel_slug = (
-            None if novel_slug is None else _validate_novel_slug(novel_slug)
+        return register_project(
+            self,
+            archive_workspace_id=archive_workspace_id,
+            archive_project_uuid=archive_project_uuid,
+            novel_slug=novel_slug,
         )
 
-        with self._write_connection() as connection:
-            archive_match: str | None = None
-            novel_match: str | None = None
-            if selected_workspace_id is not None and selected_archive_uuid is not None:
-                row = connection.execute(
-                    "SELECT integrated_project_id FROM archive_project_links "
-                    "WHERE workspace_id = ? AND archive_project_uuid = ?",
-                    (selected_workspace_id, selected_archive_uuid),
-                ).fetchone()
-                if row is not None:
-                    archive_match = str(row["integrated_project_id"])
-            if selected_novel_slug is not None:
-                row = connection.execute(
-                    "SELECT integrated_project_id FROM novel_project_links "
-                    "WHERE novel_slug = ?",
-                    (selected_novel_slug,),
-                ).fetchone()
-                if row is not None:
-                    novel_match = str(row["integrated_project_id"])
+    def register_archive_project(
+        self,
+        root_path: str | os.PathLike[str],
+        archive_project_uuid: str,
+        *,
+        novel_slug: str | None = None,
+    ) -> IntegratedProject:
+        """Atomically register a path-derived workspace and its project links."""
+        from novel_core._integrated_project_registry_operations import (
+            register_archive_project,
+        )
 
-            found_ids = {
-                item for item in (archive_match, novel_match) if item is not None
-            }
-            if found_ids:
-                if len(found_ids) == 1 and (
-                    archive_match is None
-                    or novel_match is None
-                    or archive_match == novel_match
-                ):
-                    existing = self._get_project(connection, next(iter(found_ids)))
-                    if selected_workspace_id is None and selected_novel_slug is None:
-                        return existing
-                    if selected_workspace_id is None or (
-                        existing.archive_workspace_id == selected_workspace_id
-                        and existing.archive_project_uuid == selected_archive_uuid
-                    ):
-                        if (
-                            selected_novel_slug is None
-                            or existing.novel_slug == selected_novel_slug
-                        ):
-                            return existing
-                raise RegistryConflictError(
-                    "a requested reference is already linked; "
-                    "attach explicitly or use a new identity"
-                )
-
-            if selected_workspace_id is not None:
-                workspace = connection.execute(
-                    "SELECT 1 FROM archive_workspaces WHERE workspace_id = ?",
-                    (selected_workspace_id,),
-                ).fetchone()
-                if workspace is None:
-                    raise ArchiveWorkspaceNotFoundError("archive workspace not found")
-
-            integrated_project_id = str(uuid4())
-            timestamp = _utc_timestamp()
-            connection.execute(
-                "INSERT INTO integrated_projects "
-                "(integrated_project_id, created_at, updated_at) VALUES (?, ?, ?)",
-                (integrated_project_id, timestamp, timestamp),
-            )
-            if selected_workspace_id is not None and selected_archive_uuid is not None:
-                connection.execute(
-                    "INSERT INTO archive_project_links "
-                    "(integrated_project_id, workspace_id, archive_project_uuid) "
-                    "VALUES (?, ?, ?)",
-                    (
-                        integrated_project_id,
-                        selected_workspace_id,
-                        selected_archive_uuid,
-                    ),
-                )
-            if selected_novel_slug is not None:
-                connection.execute(
-                    "INSERT INTO novel_project_links "
-                    "(integrated_project_id, novel_slug) "
-                    "VALUES (?, ?)",
-                    (integrated_project_id, selected_novel_slug),
-                )
-            return self._get_project(connection, integrated_project_id)
+        return register_archive_project(
+            self, root_path, archive_project_uuid, novel_slug=novel_slug
+        )
 
     def attach_archive(
         self,
@@ -289,45 +229,26 @@ class IntegratedProjectRegistry:
         archive_project_uuid: str,
     ) -> IntegratedProject:
         """Attach an Archive reference to an existing integrated identity."""
-        selected_id = _validate_uuid(integrated_project_id, "integrated_project_id")
-        selected_workspace_id = _validate_uuid(workspace_id, "workspace_id")
-        selected_archive_uuid = _validate_uuid(
-            archive_project_uuid, "archive_project_uuid"
+        from novel_core._integrated_project_registry_operations import attach_archive
+
+        return attach_archive(
+            self, integrated_project_id, workspace_id, archive_project_uuid
         )
-        with self._write_connection() as connection:
-            project = self._get_project(connection, selected_id)
-            if project.archive_workspace_id is not None:
-                if (
-                    project.archive_workspace_id == selected_workspace_id
-                    and project.archive_project_uuid == selected_archive_uuid
-                ):
-                    return project
-                raise RegistryConflictError(
-                    "integrated project already has a different Archive reference"
-                )
 
-            workspace = connection.execute(
-                "SELECT 1 FROM archive_workspaces WHERE workspace_id = ?",
-                (selected_workspace_id,),
-            ).fetchone()
-            if workspace is None:
-                raise ArchiveWorkspaceNotFoundError("archive workspace not found")
-            collision = connection.execute(
-                "SELECT integrated_project_id FROM archive_project_links "
-                "WHERE workspace_id = ? AND archive_project_uuid = ?",
-                (selected_workspace_id, selected_archive_uuid),
-            ).fetchone()
-            if collision is not None:
-                raise RegistryConflictError("Archive reference is already linked")
+    def attach_archive_at_workspace(
+        self,
+        integrated_project_id: str,
+        root_path: str | os.PathLike[str],
+        archive_project_uuid: str,
+    ) -> IntegratedProject:
+        """Atomically register a path-derived workspace and attach its project."""
+        from novel_core._integrated_project_registry_operations import (
+            attach_archive_at_workspace,
+        )
 
-            connection.execute(
-                "INSERT INTO archive_project_links "
-                "(integrated_project_id, workspace_id, archive_project_uuid) "
-                "VALUES (?, ?, ?)",
-                (selected_id, selected_workspace_id, selected_archive_uuid),
-            )
-            self._touch_project(connection, project)
-            return self._get_project(connection, selected_id)
+        return attach_archive_at_workspace(
+            self, integrated_project_id, root_path, archive_project_uuid
+        )
 
     def attach_novel(
         self, integrated_project_id: str, novel_slug: str
