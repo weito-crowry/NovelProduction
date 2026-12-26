@@ -21,6 +21,7 @@ from novel_api.routes import (
     characters_router,
     health_router,
     information_router,
+    integrated_projects_router,
     narrative_router,
     projects_router,
     reader_router,
@@ -88,10 +89,12 @@ def create_app(settings: ApiSettings) -> FastAPI:
     app = FastAPI(lifespan=lifespan)
     app.add_middleware(DiagnosticMiddleware, holder=holder)
     app.state.settings = settings
+    app.state.integrated_project_archive_gateway = None
     app.state.style_analysis_worker = worker
     install_exception_handlers(app)
     app.include_router(health_router)
     app.include_router(projects_router)
+    app.include_router(integrated_projects_router)
     app.include_router(work_router)
     app.include_router(world_router)
     app.include_router(timeline_router)

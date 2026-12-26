@@ -145,6 +145,16 @@ _DEPENDENCY_CONFLICT = _ErrorSpec(
     "The request conflicts with related resources.",
 )
 _DATABASE_BUSY = _ErrorSpec(503, "DATABASE_BUSY", "The database is temporarily busy.")
+_INTEGRATED_PROJECT_REGISTRY_UNAVAILABLE = _ErrorSpec(
+    503,
+    "INTEGRATED_PROJECT_REGISTRY_UNAVAILABLE",
+    "The integrated project registry has not been initialized.",
+)
+_ARCHIVE_GATEWAY_UNAVAILABLE = _ErrorSpec(
+    503,
+    "ARCHIVE_GATEWAY_UNAVAILABLE",
+    "The Archive read-only gateway is not configured.",
+)
 _SOURCE_TOO_LARGE = _ErrorSpec(413, "SOURCE_TOO_LARGE", "The source is too large.")
 _INTERNAL_ERROR = _ErrorSpec(
     500, "INTERNAL_ERROR", "An internal server error occurred."
@@ -203,7 +213,12 @@ async def _handle_request_validation(request: Request, exc: Exception) -> Respon
     return _error_response(
         request,
         _VALIDATION,
-        status_code=422 if _is_browse_query_validation(request, exc) else None,
+        status_code=(
+            422
+            if _is_browse_query_validation(request, exc)
+            or request.url.path.startswith("/api/v1/integrated-projects")
+            else None
+        ),
     )
 
 
@@ -312,6 +327,10 @@ def _http_error_spec(exc: HTTPException) -> _ErrorSpec:
         return _PROJECT_NOT_FOUND
     if exc.detail == "PROJECT_CONFLICT":
         return _PROJECT_CONFLICT
+    if exc.detail == "INTEGRATED_PROJECT_REGISTRY_UNAVAILABLE":
+        return _INTEGRATED_PROJECT_REGISTRY_UNAVAILABLE
+    if exc.detail == "ARCHIVE_GATEWAY_UNAVAILABLE":
+        return _ARCHIVE_GATEWAY_UNAVAILABLE
     if exc.status_code in (400, 422):
         return _VALIDATION
     if exc.status_code == 404:
