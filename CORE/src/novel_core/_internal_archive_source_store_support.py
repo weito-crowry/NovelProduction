@@ -1,0 +1,341 @@
+"""Schema, records, and metadata validation for the internal Archive store."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from uuid import UUID
+
+DEFAULT_MAX_BYTES = 32 * 1024 * 1024
+_SCHEMA_VERSION = 1
+_SEED_KINDS = frozenset(
+    {"aggregator_index", "aggregator_article", "board_index", "thread", "unknown"}
+)
+
+
+class InternalArchiveStoreError(RuntimeError):
+    """Base error for the independently owned internal Archive store."""
+
+
+class InternalArchiveStoreNotInitializedError(InternalArchiveStoreError):
+    """Raised when an existing internal store is required but not present."""
+
+
+class InternalArchiveStoreOwnershipError(InternalArchiveStoreError):
+    """Raised when a path already contains data owned by another workspace."""
+
+
+class InternalArchiveStoreSchemaError(InternalArchiveStoreError):
+    """Raised when the internal store schema is unsupported or incomplete."""
+
+
+class SourceMetadataConflictError(InternalArchiveStoreError):
+    """Raised when a stable source identity is reused with different metadata."""
+
+
+class RawArtifactIntegrityError(InternalArchiveStoreError):
+    """Raised when a content-addressed raw artifact is missing or inconsistent."""
+
+
+class RawArtifactNotFoundError(RawArtifactIntegrityError):
+    """Raised when an artifact hash has no metadata row in this store."""
+
+
+class SourcePayloadTooLargeError(InternalArchiveStoreError):
+    """Raised when a local fixture exceeds the configured input size limit."""
+
+
+@dataclass(frozen=True, slots=True)
+class InternalArchiveSource:
+    source_id: str
+    source_key: str
+    seed_kind: str
+    created_at: str
+    provenance_json: str
+    archive_workspace_id: str | None
+    archive_project_uuid: str | None
+    archive_source_id: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class RawArtifact:
+    sha256: str
+    size_bytes: int
+    relative_path: str
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class SourceCapture:
+    capture_id: int
+    source_id: str
+    source_kind: str
+    import_name: str | None
+    started_at: str
+    finished_at: str
+    artifact: RawArtifact
+
+
+@dataclass(frozen=True, slots=True)
+class StoredSource:
+    source: InternalArchiveSource
+    capture: SourceCapture
+    reused: bool
+
+
+def _create_schema(
+    connection: sqlite3.Connection, workspace_id: str, created_at: str
+) -> None:
+    connection.execute(
+        """CREATE TABLE workspace_metadata (
+               singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+               workspace_id TEXT NOT NULL,
+               created_at TEXT NOT NULL
+           )"""
+    )
+    connection.execute(
+        "INSERT INTO workspace_metadata VALUES (1, ?, ?)",
+        (workspace_id, created_at),
+    )
+    connection.execute(
+        """CREATE TABLE sources (
+               source_id TEXT PRIMARY KEY,
+               identity_key TEXT NOT NULL UNIQUE,
+               source_key TEXT NOT NULL,
+               seed_kind TEXT NOT NULL CHECK (seed_kind IN (
+                   'aggregator_index', 'aggregator_article', 'board_index',
+                   'thread', 'unknown'
+               )),
+               created_at TEXT NOT NULL,
+               provenance_json TEXT NOT NULL,
+               archive_workspace_id TEXT,
+               archive_project_uuid TEXT,
+               archive_source_id INTEGER,
+               CHECK (
+                   (archive_workspace_id IS NULL AND archive_project_uuid IS NULL
+                    AND archive_source_id IS NULL)
+                   OR (archive_workspace_id IS NOT NULL
+                       AND archive_project_uuid IS NOT NULL
+                       AND archive_source_id > 0)
+               ),
+               UNIQUE (archive_workspace_id, archive_project_uuid, archive_source_id)
+           )"""
+    )
+    connection.execute(
+        """CREATE TABLE raw_artifacts (
+               sha256 TEXT PRIMARY KEY CHECK (
+                   length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'
+               ),
+               size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+               relative_path TEXT NOT NULL UNIQUE,
+               created_at TEXT NOT NULL
+           )"""
+    )
+    connection.execute(
+        """CREATE TABLE source_captures (
+               capture_id INTEGER PRIMARY KEY,
+               source_id TEXT NOT NULL REFERENCES sources(source_id),
+               source_kind TEXT NOT NULL CHECK (source_kind = 'local_file'),
+               import_name TEXT,
+               started_at TEXT NOT NULL,
+               finished_at TEXT NOT NULL,
+               artifact_sha256 TEXT NOT NULL REFERENCES raw_artifacts(sha256),
+               UNIQUE (source_id, artifact_sha256)
+           )"""
+    )
+    connection.execute("PRAGMA user_version = 1")
+
+
+def _validate_schema(connection: sqlite3.Connection) -> None:
+    version = connection.execute("PRAGMA user_version").fetchone()
+    if version is None or version[0] != _SCHEMA_VERSION:
+        raise InternalArchiveStoreSchemaError("internal Archive schema is unsupported")
+    expected = {"workspace_metadata", "sources", "raw_artifacts", "source_captures"}
+    rows = connection.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' "
+        "AND name NOT LIKE 'sqlite_%'"
+    ).fetchall()
+    if {str(row["name"]) for row in rows} != expected:
+        raise InternalArchiveStoreSchemaError("internal Archive tables are unsupported")
+    columns = {
+        "workspace_metadata": {"singleton", "workspace_id", "created_at"},
+        "sources": {
+            "source_id",
+            "identity_key",
+            "source_key",
+            "seed_kind",
+            "created_at",
+            "provenance_json",
+            "archive_workspace_id",
+            "archive_project_uuid",
+            "archive_source_id",
+        },
+        "raw_artifacts": {"sha256", "size_bytes", "relative_path", "created_at"},
+        "source_captures": {
+            "capture_id",
+            "source_id",
+            "source_kind",
+            "import_name",
+            "started_at",
+            "finished_at",
+            "artifact_sha256",
+        },
+    }
+    for table, expected_columns in columns.items():
+        actual_columns = {
+            str(row["name"])
+            for row in connection.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        if actual_columns != expected_columns:
+            raise InternalArchiveStoreSchemaError(
+                f"internal Archive table {table} is unsupported"
+            )
+
+
+def _source_identity_key(
+    source_key: str, origin: tuple[str | None, str | None, int | None]
+) -> str:
+    workspace_id, project_uuid, source_id = origin
+    if workspace_id is None or project_uuid is None or source_id is None:
+        return f"local:{source_key}"
+    return f"archive:{workspace_id}:{project_uuid}:{source_id}"
+
+
+def _validate_archive_origin(
+    workspace_id: str | None, project_uuid: str | None, source_id: int | None
+) -> tuple[str | None, str | None, int | None]:
+    values = (workspace_id, project_uuid, source_id)
+    if all(value is None for value in values):
+        return values
+    if workspace_id is None or project_uuid is None or source_id is None:
+        raise ValueError("Archive source provenance requires all three identity fields")
+    if not isinstance(source_id, int) or isinstance(source_id, bool) or source_id < 1:
+        raise ValueError("archive_source_id must be a positive integer")
+    return (
+        _canonical_uuid(workspace_id, "archive_workspace_id"),
+        _canonical_uuid(project_uuid, "archive_project_uuid"),
+        source_id,
+    )
+
+
+def _check_source_metadata(
+    row: sqlite3.Row,
+    *,
+    source_key: str,
+    seed_kind: str,
+    created_at: str | None,
+    provenance_json: str,
+    origin: tuple[str | None, str | None, int | None],
+) -> None:
+    actual_origin = (
+        row["archive_workspace_id"],
+        row["archive_project_uuid"],
+        row["archive_source_id"],
+    )
+    if (
+        row["source_key"] != source_key
+        or row["seed_kind"] != seed_kind
+        or (created_at is not None and row["created_at"] != created_at)
+        or row["provenance_json"] != provenance_json
+        or actual_origin != origin
+    ):
+        raise SourceMetadataConflictError(
+            "a stable source identity has different metadata"
+        )
+
+
+def _source_from_row(row: sqlite3.Row) -> InternalArchiveSource:
+    return InternalArchiveSource(
+        str(row["source_id"]),
+        str(row["source_key"]),
+        str(row["seed_kind"]),
+        str(row["created_at"]),
+        str(row["provenance_json"]),
+        None
+        if row["archive_workspace_id"] is None
+        else str(row["archive_workspace_id"]),
+        None
+        if row["archive_project_uuid"] is None
+        else str(row["archive_project_uuid"]),
+        None if row["archive_source_id"] is None else int(row["archive_source_id"]),
+    )
+
+
+def _artifact_from_row(row: sqlite3.Row) -> RawArtifact:
+    return RawArtifact(
+        str(row["sha256"]),
+        int(row["size_bytes"]),
+        str(row["relative_path"]),
+        str(row["created_at"]),
+    )
+
+
+def _capture_from_row(row: sqlite3.Row, artifact: RawArtifact) -> SourceCapture:
+    return SourceCapture(
+        int(row["capture_id"]),
+        str(row["source_id"]),
+        str(row["source_kind"]),
+        None if row["import_name"] is None else str(row["import_name"]),
+        str(row["started_at"]),
+        str(row["finished_at"]),
+        artifact,
+    )
+
+
+def _validate_max_bytes(max_bytes: int) -> None:
+    if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 0:
+        raise ValueError("max_bytes must be a non-negative integer")
+
+
+def _validate_source_key(source_key: str) -> None:
+    if (
+        not isinstance(source_key, str)
+        or not source_key.strip()
+        or "\x00" in source_key
+    ):
+        raise ValueError("source_key must be non-empty text")
+
+
+def _validate_provenance(provenance_json: str) -> None:
+    if not isinstance(provenance_json, str):
+        raise ValueError("provenance_json must be JSON text")
+    try:
+        value = json.loads(provenance_json)
+    except json.JSONDecodeError as error:
+        raise ValueError("provenance_json must contain a JSON object") from error
+    if not isinstance(value, dict):
+        raise ValueError("provenance_json must contain a JSON object")
+
+
+def _canonical_uuid(value: str, field_name: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a canonical UUID")
+    try:
+        canonical = str(UUID(value))
+    except ValueError as error:
+        raise ValueError(f"{field_name} must be a canonical UUID") from error
+    if canonical != value:
+        raise ValueError(f"{field_name} must be a canonical UUID")
+    return canonical
+
+
+def _timestamp(value: str | None) -> str:
+    if value is None:
+        return datetime.now(UTC).isoformat(timespec="seconds")
+    if not isinstance(value, str) or not value or "\x00" in value:
+        raise ValueError("timestamp must be non-empty ISO 8601 text")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ValueError("timestamp must be ISO 8601 text") from error
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError("timestamp must include a timezone")
+    return value
+
+
+def _datetime_text(value: datetime) -> str:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("timestamp must include a timezone")
+    return value.astimezone(UTC).isoformat(timespec="seconds")
