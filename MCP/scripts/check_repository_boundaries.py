@@ -16,6 +16,7 @@ DIRECT_SQL_METHODS = frozenset({"execute", "executemany", "executescript"})
 API_SQLITE_ALLOWED_PATHS = frozenset(
     {
         "novel_api/errors.py",
+        "novel_api/integrated_project_archive_gateway.py",
         "novel_api/project_registry.py",
         "novel_api/serialization.py",
         "novel_api/service_container.py",

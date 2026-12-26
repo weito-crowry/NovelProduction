@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,6 +17,9 @@ from novel_api.diagnostics import (
     start_logging,
 )
 from novel_api.errors import install_exception_handlers
+from novel_api.integrated_project_archive_gateway import (
+    create_archive_read_only_gateway,
+)
 from novel_api.routes import (
     canon_router,
     characters_router,
@@ -40,7 +44,11 @@ from novel_api.style_analysis.job_worker import StyleAnalysisWorker
 from novel_api.style_analysis.model_client import build_model_client
 
 
-def create_app(settings: ApiSettings) -> FastAPI:
+def create_app(
+    settings: ApiSettings,
+    *,
+    archive_workspace_roots: tuple[Path, ...] | None = None,
+) -> FastAPI:
     holder: DiagnosticHolder = {}
     model_client = build_model_client(settings)
     worker = StyleAnalysisWorker(
@@ -89,7 +97,11 @@ def create_app(settings: ApiSettings) -> FastAPI:
     app = FastAPI(lifespan=lifespan)
     app.add_middleware(DiagnosticMiddleware, holder=holder)
     app.state.settings = settings
-    app.state.integrated_project_archive_gateway = None
+    app.state.integrated_project_archive_gateway = (
+        None
+        if archive_workspace_roots is None
+        else create_archive_read_only_gateway(archive_workspace_roots)
+    )
     app.state.style_analysis_worker = worker
     install_exception_handlers(app)
     app.include_router(health_router)
