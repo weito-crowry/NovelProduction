@@ -13,7 +13,12 @@ from novel_api.app import create_app
 from novel_api.config import ApiSettings
 
 ROUTE_ROOT = Path(__file__).resolve().parents[1] / "src" / "novel_api" / "routes"
-ROUTES_WITHOUT_PROJECT_CONTEXT = {"__init__.py", "health.py", "projects.py"}
+ROUTES_WITHOUT_PROJECT_CONTEXT = {
+    "__init__.py",
+    "health.py",
+    "integrated_projects.py",
+    "projects.py",
+}
 
 
 def _route_methods(node: ast.FunctionDef) -> set[str]:
