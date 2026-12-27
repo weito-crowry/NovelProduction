@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
@@ -31,7 +32,7 @@ def _store(
 
 
 def _counts(store: InternalArchiveSourceStore) -> tuple[int, int, int]:
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection:
         return tuple(
             int(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
             for table in ("sources", "source_captures", "raw_artifacts")
@@ -171,12 +172,13 @@ def test_partial_temporary_write_is_cleaned_up(
 
 def test_metadata_failure_rolls_back_and_removes_new_raw_file(tmp_path: Path) -> None:
     store = _store(tmp_path)
-    with sqlite3.connect(store.database_path) as connection:
-        connection.execute(
-            """CREATE TRIGGER reject_source_capture
-               BEFORE INSERT ON source_captures
-               BEGIN SELECT RAISE(ABORT, 'simulated metadata failure'); END"""
-        )
+    with closing(sqlite3.connect(store.database_path)) as connection:
+        with connection:
+            connection.execute(
+                """CREATE TRIGGER reject_source_capture
+                   BEFORE INSERT ON source_captures
+                   BEGIN SELECT RAISE(ABORT, 'simulated metadata failure'); END"""
+            )
 
     with pytest.raises(sqlite3.IntegrityError, match="simulated metadata failure"):
         store.store_source_bytes("fixture:rollback", b"new raw data")
@@ -241,8 +243,9 @@ def test_open_does_not_initialize_missing_or_existing_aaarchive_workspace(
 
 def test_open_rejects_store_with_unsupported_schema_version(tmp_path: Path) -> None:
     store = _store(tmp_path)
-    with sqlite3.connect(store.database_path) as connection:
-        connection.execute("PRAGMA user_version = 2")
+    with closing(sqlite3.connect(store.database_path)) as connection:
+        with connection:
+            connection.execute("PRAGMA user_version = 2")
 
     with pytest.raises(InternalArchiveStoreSchemaError):
         InternalArchiveSourceStore.open(store.root)
