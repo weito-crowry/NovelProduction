@@ -497,8 +497,12 @@ dev = [
 name = "novel-production-core"
 version = "0.1.0"
 source = { editable = "../CORE" }
+dependencies = [
+    { name = "httpx" },
+]
 
 [package.metadata]
+requires-dist = [{ name = "httpx", specifier = ">=0.28,<1.0" }]
 
 [package.metadata.requires-dev]
 dev = [

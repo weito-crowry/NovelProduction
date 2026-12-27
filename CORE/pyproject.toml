@@ -8,7 +8,7 @@ name = "novel-production-core"
 version = "0.1.0"
 description = "NovelProduction shared domain and SQLite core"
 requires-python = ">=3.14"
-dependencies = []
+dependencies = ["httpx>=0.28,<1.0"]
 
 [dependency-groups]
 dev = [
