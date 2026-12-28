@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import json
 import sqlite3
+import zlib
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
@@ -69,7 +70,10 @@ def test_success_records_url_provenance_and_capture_metadata(tmp_path: Path) -> 
         seen.append(request)
         return httpx.Response(
             200,
-            headers={"content-type": "text/html; charset=utf-8"},
+            headers={
+                "content-type": "text/html; charset=utf-8",
+                "content-length": str(len(body)),
+            },
             stream=httpx.ByteStream(body),
             request=request,
         )
@@ -329,6 +333,54 @@ def test_content_length_rejects_oversize_before_stream_read(tmp_path: Path) -> N
     assert _counts(store) == (0, 0, 0)
 
 
+def test_short_eof_with_content_length_is_rejected_before_store_write(
+    tmp_path: Path,
+) -> None:
+    store = _store(tmp_path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-length": "10"},
+            stream=httpx.ByteStream(b"short"),
+            request=request,
+        )
+
+    with pytest.raises(HTTPAcquisitionError) as error:
+        _acquire(store, "https://source.test/incomplete", handler)
+
+    assert error.value.error_kind == "content_length_mismatch"
+    assert _counts(store) == (0, 0, 0)
+    assert list(store.raw_root.iterdir()) == []
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "deflate"])
+def test_truncated_compressed_wire_body_is_rejected_before_store_write(
+    tmp_path: Path, encoding: str
+) -> None:
+    store = _store(tmp_path)
+    body = b"complete compressed response"
+    complete = gzip.compress(body) if encoding == "gzip" else zlib.compress(body)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={
+                "content-encoding": encoding,
+                "content-length": str(len(complete)),
+            },
+            stream=httpx.ByteStream(complete[:-2]),
+            request=request,
+        )
+
+    with pytest.raises(HTTPAcquisitionError) as error:
+        _acquire(store, "https://source.test/incomplete-gzip", handler)
+
+    assert error.value.error_kind == "content_length_mismatch"
+    assert _counts(store) == (0, 0, 0)
+    assert list(store.raw_root.iterdir()) == []
+
+
 def test_http_limit_never_exceeds_32_mib(tmp_path: Path) -> None:
     store = _store(tmp_path, max_bytes=DEFAULT_MAX_BYTES + 10)
 
@@ -384,7 +436,10 @@ def test_decompressed_body_is_also_limited(tmp_path: Path) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
-            headers={"content-encoding": "gzip"},
+            headers={
+                "content-encoding": "gzip",
+                "content-length": str(len(compressed)),
+            },
             stream=httpx.ByteStream(compressed),
             request=request,
         )

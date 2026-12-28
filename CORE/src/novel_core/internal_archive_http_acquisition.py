@@ -332,6 +332,7 @@ def _validate_public_address_values(addresses: Sequence[str]) -> tuple[str, ...]
 
 def _read_bounded_body(response: httpx.Response, limit: int) -> bytes:
     content_length = response.headers.get("content-length")
+    declared_length: int | None = None
     if content_length is not None:
         if not content_length.isascii() or not content_length.isdecimal():
             raise HTTPAcquisitionError(
@@ -397,6 +398,11 @@ def _read_bounded_body(response: httpx.Response, limit: int) -> bytes:
                         "response_too_large", "HTTP response exceeds the size limit"
                     )
                 output.extend(decoded)
+        if declared_length is not None and wire_size != declared_length:
+            raise HTTPAcquisitionError(
+                "content_length_mismatch",
+                "HTTP response length does not match Content-Length",
+            )
         if decoder is not None and not decoder.eof:
             raise HTTPAcquisitionError(
                 "invalid_content_encoding", "HTTP response encoding is incomplete"
