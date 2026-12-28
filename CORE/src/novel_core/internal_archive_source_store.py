@@ -10,7 +10,7 @@ import tempfile
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import uuid4
 
 from novel_core._internal_archive_source_store_support import (
@@ -34,6 +34,7 @@ from novel_core._internal_archive_source_store_support import (
     _check_source_metadata,
     _create_schema,
     _datetime_text,
+    _migrate_v1_to_v2,
     _source_from_row,
     _source_identity_key,
     _timestamp,
@@ -189,6 +190,7 @@ class InternalArchiveSourceStore:
         store = cls(root, max_bytes=max_bytes)
         try:
             with closing(store._connect()) as connection:
+                _migrate_v1_to_v2(connection)
                 _validate_schema(connection)
                 row = connection.execute(
                     "SELECT workspace_id FROM workspace_metadata WHERE singleton = 1"
@@ -239,8 +241,13 @@ class InternalArchiveSourceStore:
         import_name: str | None = None,
         started_at: str | None = None,
         finished_at: str | None = None,
+        source_kind: Literal["local_file", "http"] = "local_file",
+        requested_url: str | None = None,
+        final_url: str | None = None,
+        http_status: int | None = None,
+        content_type: str | None = None,
     ) -> StoredSource:
-        """Atomically save local fixture bytes and their source/capture metadata."""
+        """Atomically save source bytes and their source/capture metadata."""
         _validate_source_key(source_key)
         if not isinstance(content, bytes):
             raise ValueError("content must be bytes")
@@ -254,6 +261,26 @@ class InternalArchiveSourceStore:
             not isinstance(import_name, str) or not import_name or "\x00" in import_name
         ):
             raise ValueError("import_name must be non-empty text when provided")
+        if source_kind == "local_file":
+            if any(
+                value is not None
+                for value in (requested_url, final_url, http_status, content_type)
+            ):
+                raise ValueError("local_file captures cannot have HTTP metadata")
+        elif source_kind == "http":
+            if (
+                import_name is not None
+                or not isinstance(requested_url, str)
+                or not requested_url
+                or not isinstance(final_url, str)
+                or not final_url
+                or not isinstance(http_status, int)
+                or isinstance(http_status, bool)
+                or not 200 <= http_status < 300
+            ):
+                raise ValueError("HTTP captures require successful response metadata")
+        else:
+            raise ValueError("source_kind is unsupported")
         _validate_provenance(provenance_json)
         origin = _validate_archive_origin(
             archive_workspace_id, archive_project_uuid, archive_source_id
@@ -369,14 +396,20 @@ class InternalArchiveSourceStore:
                     cursor = connection.execute(
                         """INSERT INTO source_captures (
                                source_id, source_kind, import_name, started_at,
-                               finished_at, artifact_sha256
-                           ) VALUES (?, 'local_file', ?, ?, ?, ?)""",
+                               finished_at, artifact_sha256, requested_url,
+                               final_url, http_status, content_type
+                           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                         (
                             source.source_id,
+                            source_kind,
                             import_name,
                             selected_started_at,
                             selected_finished_at,
                             digest,
+                            requested_url,
+                            final_url,
+                            http_status,
+                            content_type,
                         ),
                     )
                     capture_id = cursor.lastrowid
@@ -388,7 +421,10 @@ class InternalArchiveSourceStore:
                         "SELECT * FROM source_captures WHERE capture_id = ?",
                         (capture_id,),
                     ).fetchone()
-                elif capture_row["import_name"] != import_name:
+                elif capture_row["source_kind"] != source_kind or (
+                    source_kind == "local_file"
+                    and capture_row["import_name"] != import_name
+                ):
                     raise SourceMetadataConflictError(
                         "a repeated source capture has different import metadata"
                     )

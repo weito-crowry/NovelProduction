@@ -245,7 +245,7 @@ def test_open_rejects_store_with_unsupported_schema_version(tmp_path: Path) -> N
     store = _store(tmp_path)
     with closing(sqlite3.connect(store.database_path)) as connection:
         with connection:
-            connection.execute("PRAGMA user_version = 2")
+            connection.execute("PRAGMA user_version = 3")
 
     with pytest.raises(InternalArchiveStoreSchemaError):
         InternalArchiveSourceStore.open(store.root)

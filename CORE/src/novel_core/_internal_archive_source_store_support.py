@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 DEFAULT_MAX_BYTES = 32 * 1024 * 1024
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _SEED_KINDS = frozenset(
     {"aggregator_index", "aggregator_article", "board_index", "thread", "unknown"}
 )
@@ -76,6 +76,10 @@ class SourceCapture:
     started_at: str
     finished_at: str
     artifact: RawArtifact
+    requested_url: str | None = None
+    final_url: str | None = None
+    http_status: int | None = None
+    content_type: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,19 +137,75 @@ def _create_schema(
                created_at TEXT NOT NULL
            )"""
     )
+    _create_source_captures(connection)
+    connection.execute("PRAGMA user_version = 2")
+
+
+def _create_source_captures(connection: sqlite3.Connection) -> None:
     connection.execute(
         """CREATE TABLE source_captures (
                capture_id INTEGER PRIMARY KEY,
                source_id TEXT NOT NULL REFERENCES sources(source_id),
-               source_kind TEXT NOT NULL CHECK (source_kind = 'local_file'),
+               source_kind TEXT NOT NULL CHECK (
+                   source_kind IN ('local_file', 'http')
+               ),
                import_name TEXT,
                started_at TEXT NOT NULL,
                finished_at TEXT NOT NULL,
                artifact_sha256 TEXT NOT NULL REFERENCES raw_artifacts(sha256),
+               requested_url TEXT,
+               final_url TEXT,
+               http_status INTEGER,
+               content_type TEXT,
+               CHECK (
+                   (source_kind = 'local_file' AND requested_url IS NULL
+                    AND final_url IS NULL AND http_status IS NULL
+                    AND content_type IS NULL)
+                   OR (source_kind = 'http' AND import_name IS NULL
+                       AND requested_url IS NOT NULL AND final_url IS NOT NULL
+                       AND http_status IS NOT NULL
+                       AND http_status BETWEEN 200 AND 299)
+               ),
                UNIQUE (source_id, artifact_sha256)
            )"""
     )
-    connection.execute("PRAGMA user_version = 1")
+
+
+def _migrate_v1_to_v2(connection: sqlite3.Connection) -> None:
+    version = connection.execute("PRAGMA user_version").fetchone()
+    if version is None or version[0] != 1:
+        return
+    old_columns = {
+        "capture_id",
+        "source_id",
+        "source_kind",
+        "import_name",
+        "started_at",
+        "finished_at",
+        "artifact_sha256",
+    }
+    actual_columns = {
+        str(row["name"])
+        for row in connection.execute("PRAGMA table_info(source_captures)")
+    }
+    if actual_columns != old_columns:
+        raise InternalArchiveStoreSchemaError(
+            "internal Archive v1 captures are unsupported"
+        )
+    connection.execute("BEGIN EXCLUSIVE")
+    connection.execute("ALTER TABLE source_captures RENAME TO source_captures_v1")
+    _create_source_captures(connection)
+    connection.execute(
+        """INSERT INTO source_captures (
+               capture_id, source_id, source_kind, import_name, started_at,
+               finished_at, artifact_sha256
+           ) SELECT capture_id, source_id, source_kind, import_name, started_at,
+                    finished_at, artifact_sha256
+             FROM source_captures_v1"""
+    )
+    connection.execute("DROP TABLE source_captures_v1")
+    connection.execute("PRAGMA user_version = 2")
+    connection.commit()
 
 
 def _validate_schema(connection: sqlite3.Connection) -> None:
@@ -181,6 +241,10 @@ def _validate_schema(connection: sqlite3.Connection) -> None:
             "started_at",
             "finished_at",
             "artifact_sha256",
+            "requested_url",
+            "final_url",
+            "http_status",
+            "content_type",
         },
     }
     for table, expected_columns in columns.items():
@@ -281,6 +345,10 @@ def _capture_from_row(row: sqlite3.Row, artifact: RawArtifact) -> SourceCapture:
         str(row["started_at"]),
         str(row["finished_at"]),
         artifact,
+        None if row["requested_url"] is None else str(row["requested_url"]),
+        None if row["final_url"] is None else str(row["final_url"]),
+        None if row["http_status"] is None else int(row["http_status"]),
+        None if row["content_type"] is None else str(row["content_type"]),
     )
 
 
