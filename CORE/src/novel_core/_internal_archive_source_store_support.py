@@ -89,6 +89,12 @@ class StoredSource:
     reused: bool
 
 
+@dataclass(frozen=True, slots=True)
+class SourceCaptureRecord:
+    source: InternalArchiveSource
+    capture: SourceCapture
+
+
 def _create_schema(
     connection: sqlite3.Connection, workspace_id: str, created_at: str
 ) -> None:

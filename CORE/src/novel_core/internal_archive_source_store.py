@@ -25,6 +25,7 @@ from novel_core._internal_archive_source_store_support import (
     RawArtifactIntegrityError,
     RawArtifactNotFoundError,
     SourceCapture,
+    SourceCaptureRecord,
     SourceMetadataConflictError,
     SourcePayloadTooLargeError,
     StoredSource,
@@ -57,6 +58,7 @@ __all__ = [
     "RawArtifactIntegrityError",
     "RawArtifactNotFoundError",
     "SourceCapture",
+    "SourceCaptureRecord",
     "SourceMetadataConflictError",
     "SourcePayloadTooLargeError",
     "StoredSource",
@@ -447,6 +449,37 @@ class InternalArchiveSourceStore:
                 "SELECT * FROM sources WHERE source_id = ?", (canonical_id,)
             ).fetchone()
         return None if row is None else _source_from_row(row)
+
+    def get_capture(self, capture_id: int) -> SourceCaptureRecord | None:
+        """Read the exact capture identity and its source metadata without mutation."""
+        if (
+            not isinstance(capture_id, int)
+            or isinstance(capture_id, bool)
+            or capture_id < 1
+        ):
+            raise ValueError("capture_id must be a positive integer")
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN")
+            capture_row = connection.execute(
+                "SELECT * FROM source_captures WHERE capture_id = ?", (capture_id,)
+            ).fetchone()
+            if capture_row is None:
+                return None
+            source_row = connection.execute(
+                "SELECT * FROM sources WHERE source_id = ?", (capture_row["source_id"],)
+            ).fetchone()
+            artifact_row = connection.execute(
+                "SELECT * FROM raw_artifacts WHERE sha256 = ?",
+                (capture_row["artifact_sha256"],),
+            ).fetchone()
+        if source_row is None or artifact_row is None:
+            raise InternalArchiveStoreSchemaError(
+                "source capture metadata is incomplete"
+            )
+        source = _source_from_row(source_row)
+        artifact = _artifact_from_row(artifact_row)
+        capture = _capture_from_row(capture_row, artifact)
+        return SourceCaptureRecord(source, capture)
 
     def read_raw(self, sha256: str) -> bytes:
         if not isinstance(sha256, str) or _SHA256.fullmatch(sha256) is None:
