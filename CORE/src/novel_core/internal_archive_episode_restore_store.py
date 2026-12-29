@@ -70,7 +70,7 @@ class InternalArchiveEpisodeRestoreStore:
             )
         store = cls(root, workspace_id)
         try:
-            with closing(store._connect()) as connection:
+            with closing(store._connect(readonly=True)) as connection:
                 row = connection.execute(
                     "SELECT workspace_id FROM episode_restore_workspace_metadata "
                     "WHERE singleton = 1"
@@ -183,7 +183,7 @@ class InternalArchiveEpisodeRestoreStore:
     def get_revision(
         self, restore_id: str, revision: int
     ) -> EpisodeRestoreRevisionRecord:
-        with closing(self._connect()) as connection:
+        with closing(self._connect(readonly=True)) as connection:
             row = connection.execute(
                 """SELECT * FROM episode_restore_revisions
                    WHERE restore_id = ? AND revision = ?""",
@@ -214,18 +214,21 @@ class InternalArchiveEpisodeRestoreStore:
         )
 
     def count_revisions(self, restore_id: str) -> int:
-        with closing(self._connect()) as connection:
+        with closing(self._connect(readonly=True)) as connection:
             row = connection.execute(
                 "SELECT COUNT(*) FROM episode_restore_revisions WHERE restore_id = ?",
                 (restore_id,),
             ).fetchone()
         return 0 if row is None else int(row[0])
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, *, readonly: bool = False) -> sqlite3.Connection:
+        mode = "ro" if readonly else "rw"
         connection = sqlite3.connect(
-            f"{self.database_path.as_uri()}?mode=rw", uri=True, timeout=5.0
+            f"{self.database_path.as_uri()}?mode={mode}", uri=True, timeout=5.0
         )
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 5000")
+        if readonly:
+            connection.execute("PRAGMA query_only = ON")
         return connection

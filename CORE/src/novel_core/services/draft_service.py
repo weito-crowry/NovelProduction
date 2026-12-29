@@ -179,6 +179,77 @@ class DraftService:
         )
         return None if record is None else self._snapshot_from_record(record)
 
+    def save_revision_in_transaction(
+        self,
+        episode_id: int,
+        *,
+        html: str | None,
+        metadata_updates: Mapping[str, object] | None,
+        expected_parent_draft_id: int,
+        source_agent: str | None = None,
+        change_summary: str = "",
+    ) -> DraftSaveResult:
+        """Append a revision while the caller owns the SQLite transaction."""
+        self._validate_positive_int(episode_id, "episode_id")
+        self._validate_optional_text(html, "html")
+        if metadata_updates is not None and not isinstance(metadata_updates, Mapping):
+            raise ValidationError(
+                "metadata_updates must be an object", field="metadata_updates"
+            )
+        self._validate_positive_int(
+            expected_parent_draft_id, "expected_parent_draft_id"
+        )
+        self._validate_source_agent(source_agent)
+        self._validate_change_summary(change_summary)
+        if html is None and metadata_updates is None:
+            raise ValidationError("html or metadata_updates is required", field="html")
+
+        work_id = self._validate_episode(episode_id)
+        latest = self._repository.latest(work_id=work_id, episode_id=episode_id)
+        if latest is None or expected_parent_draft_id != latest.id:
+            raise VersionConflictError("VERSION_CONFLICT")
+
+        parent_document = self._snapshot_from_record(latest).document
+        resolution = resolve_authoring(parent_document, html, metadata_updates)
+        document = resolution.document
+        self._validate_live_references(
+            work_id=work_id,
+            episode_id=episode_id,
+            parent=parent_document,
+            document=document,
+        )
+        revision = latest.revision + 1
+        document_json = serialize_document_json(document)
+        draft_id = self._repository.insert(
+            work_id=work_id,
+            episode_id=episode_id,
+            revision=revision,
+            parent_draft_id=latest.id,
+            document_json=document_json,
+            source_agent=source_agent,
+            change_summary=change_summary,
+        )
+        inserted = self._repository.get(
+            work_id=work_id, episode_id=episode_id, revision=revision
+        )
+        if inserted is None:
+            raise sqlite3.IntegrityError("draft retrieval failed")
+        inserted_snapshot = self._snapshot_from_record(inserted)
+        if (
+            inserted_snapshot.id != draft_id
+            or inserted_snapshot.work_id != work_id
+            or inserted_snapshot.episode_id != episode_id
+            or inserted_snapshot.revision != revision
+            or inserted_snapshot.parent_draft_id != latest.id
+        ):
+            raise sqlite3.IntegrityError("inserted draft identity mismatch")
+        return DraftSaveResult(
+            id=draft_id,
+            revision=revision,
+            parent_draft_id=latest.id,
+            id_map=resolution.id_map,
+        )
+
     def history(self, episode_id: int, limit: int = 20) -> tuple[DraftMetadata, ...]:
         self._validate_positive_int(episode_id, "episode_id")
         self._validate_limit(limit)
