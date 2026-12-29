@@ -9,6 +9,9 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from novel_core._internal_archive_source_store_support import (
+    InternalArchiveStoreError,
+)
 from novel_core.phase6_backup.models import (
     BackupError,
     atomic_write_json,
@@ -104,6 +107,7 @@ def resume_conversion(
 
 
 def verify_conversion_stage(output_stage: Path) -> dict[str, Any]:
+    """Verify output-stage integrity without proving correspondence to B1 rows."""
     stage = _resolve_output(output_stage)
     request_path = ensure_safe_child(stage, "request.json")
     ledger_path = ensure_safe_child(stage, "migration-ledger.sqlite3")
@@ -160,6 +164,7 @@ def verify_conversion_stage(output_stage: Path) -> dict[str, Any]:
     except ConversionError:
         raise
     except (
+        InternalArchiveStoreError,
         BackupError,
         sqlite3.DatabaseError,
         OSError,

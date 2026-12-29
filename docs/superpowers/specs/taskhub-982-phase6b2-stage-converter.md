@@ -64,7 +64,9 @@ uv run python -m novel_core.phase6_conversion.cli verify `
   --output-stage D:\<private-stage>\phase6b2-<unique-name>
 ```
 
-`verify` checks the B1 manifest, current files, SQLite/FK/raw checks, and B1 restore report. With `--output-stage`, it also recomputes table and row hashes from the B1 copy and checks every operation and crosswalk entry against that source, alongside the B2 request, target-store raw metadata/files, and exact output file inventory. `dry-run` writes nothing. `apply` refuses an existing output or work stage. `resume` reuses only the matching work stage, or verifies a completed identical output.
+`verify` checks the B1 manifest, current files, SQLite/FK/raw checks, and B1 restore report. With `--output-stage`, it also recomputes table and row hashes from the B1 copy and checks every operation and crosswalk entry against that source. For every projected row it requires the target source-store `sha256`, `size_bytes`, `relative_path`, and `created_at` to match the original B1 row, alongside the B2 request, target raw contents, and exact output file inventory. This source-bound CLI check is the acceptance check for legacy-to-target correspondence.
+
+The `verify_conversion_stage` API is source-independent: it checks the B2 ledger, report, target raw contents, and output inventory, but cannot prove that target metadata still matches the B1 legacy row. Its `complete` status is limited to output-stage integrity and does not claim that correspondence. `dry-run` writes nothing. `apply` refuses an existing output or work stage. `resume` reuses only the matching work stage, or performs source-bound verification of a completed identical output.
 
 ## Rollback
 

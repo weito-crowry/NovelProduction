@@ -20,6 +20,7 @@ from novel_core.phase6_conversion.stage import (
     _make_request,
     _open_ledger_readonly,
     _resolve_output,
+    _verify_target_artifact,
 )
 
 
@@ -101,7 +102,7 @@ def verify_conversion_source_binding(
             )
             if operation is None or tuple(operation) != expected_operation:
                 raise ConversionError("conversion_operation_source_mismatch")
-            _verify_operation_crosswalk(ledger, op_id, plan)
+            _verify_operation_crosswalk(ledger, op_id, plan, output)
             expected_rows += plan.source_row_count
         if expected_rows != int(output_report["source_row_count"]):
             raise ConversionError("crosswalk_source_row_count_mismatch")
@@ -109,7 +110,7 @@ def verify_conversion_source_binding(
 
 
 def _verify_operation_crosswalk(
-    ledger: sqlite3.Connection, op_id: str, plan: TablePlan
+    ledger: sqlite3.Connection, op_id: str, plan: TablePlan, output_stage: Path
 ) -> None:
     from novel_core.phase6_conversion.operations import _row_crosswalk_state
 
@@ -125,7 +126,7 @@ def _verify_operation_crosswalk(
             source_connection, plan.source_table
         )
         for row in table_rows(source_connection, plan.source_table):
-            legacy_pk, source_hash, target_key, status, reason, _artifact = (
+            legacy_pk, source_hash, target_key, status, reason, artifact = (
                 _row_crosswalk_state(plan, plan.selection, row, primary_key)
             )
             stored = ledger.execute(
@@ -151,3 +152,9 @@ def _verify_operation_crosswalk(
             )
             if stored is None or tuple(stored) != expected:
                 raise ConversionError("crosswalk_row_source_mismatch")
+            if status == "projected":
+                if artifact is None:
+                    raise ConversionError("projected_source_artifact_missing")
+                _verify_target_artifact(
+                    output_stage, plan.selection.workspace_id, artifact
+                )

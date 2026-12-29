@@ -196,6 +196,111 @@ def test_stage_conversion_projects_exact_raw_and_keeps_legacy_lineage(
     assert (output / "conversion-report.json").exists()
 
 
+def test_source_bound_verify_rejects_target_created_at_change_and_resume(
+    tmp_path: Path,
+) -> None:
+    stage, selections, _watched, _stage_parent = _complete_b1_stage(tmp_path)
+    source_before = _tree_hashes(stage)
+    output = tmp_path / "phase6b2-created-at-check"
+    apply_conversion(source_stage=stage, output_stage=output, selections=selections)
+    workspace_id = next(iter(selections.values()))
+    target_db = (
+        output / "internal" / "workspaces" / workspace_id / "source-store.sqlite3"
+    )
+
+    cli_output = io.StringIO()
+    with redirect_stdout(cli_output):
+        assert (
+            conversion_cli_main(
+                [
+                    "verify",
+                    "--source-stage",
+                    str(stage),
+                    "--output-stage",
+                    str(output),
+                ]
+            )
+            == 0
+        )
+    assert json.loads(cli_output.getvalue())["output_stage"] == "verified"
+
+    with closing(sqlite3.connect(target_db)) as target:
+        target.execute("UPDATE raw_artifacts SET created_at='1999-01-01T00:00:00Z'")
+        target.commit()
+
+    # This output-only check cannot establish that metadata still matches B1.
+    assert verify_conversion_stage(output)["status"] == "complete"
+    cli_output = io.StringIO()
+    with redirect_stdout(cli_output):
+        assert (
+            conversion_cli_main(
+                [
+                    "verify",
+                    "--source-stage",
+                    str(stage),
+                    "--output-stage",
+                    str(output),
+                ]
+            )
+            == 2
+        )
+    assert json.loads(cli_output.getvalue())["reason"] == (
+        "target_artifact_metadata_mismatch"
+    )
+    with pytest.raises(ConversionError, match="target_artifact_metadata_mismatch"):
+        resume_conversion(
+            source_stage=stage,
+            output_stage=output,
+            selections=selections,
+        )
+    assert _tree_hashes(stage) == source_before
+
+
+@pytest.mark.parametrize("target_rows", ["missing", "extra"])
+def test_source_bound_verify_rejects_missing_or_extra_target_rows(
+    tmp_path: Path, target_rows: str
+) -> None:
+    stage, selections, _watched, _stage_parent = _complete_b1_stage(tmp_path)
+    source_before = _tree_hashes(stage)
+    output = tmp_path / f"phase6b2-target-row-{target_rows}"
+    apply_conversion(source_stage=stage, output_stage=output, selections=selections)
+    workspace_id = next(iter(selections.values()))
+    target_db = (
+        output / "internal" / "workspaces" / workspace_id / "source-store.sqlite3"
+    )
+    with closing(sqlite3.connect(target_db)) as target:
+        if target_rows == "missing":
+            target.execute("DELETE FROM raw_artifacts")
+        else:
+            target.execute(
+                "INSERT INTO raw_artifacts VALUES (?, ?, ?, ?)",
+                (
+                    "f" * 64,
+                    0,
+                    f"raw/{'f' * 64}.bin",
+                    "2026-12-01T00:00:00Z",
+                ),
+            )
+        target.commit()
+
+    cli_output = io.StringIO()
+    with redirect_stdout(cli_output):
+        assert (
+            conversion_cli_main(
+                [
+                    "verify",
+                    "--source-stage",
+                    str(stage),
+                    "--output-stage",
+                    str(output),
+                ]
+            )
+            == 2
+        )
+    assert json.loads(cli_output.getvalue())["status"] == "failed"
+    assert _tree_hashes(stage) == source_before
+
+
 def test_interrupted_conversion_resumes_and_completed_retry_is_idempotent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
