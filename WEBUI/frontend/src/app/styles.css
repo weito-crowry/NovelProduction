@@ -173,6 +173,44 @@ label { color: #344054; font-size: .88rem; font-weight: 600; }
 .style-analysis-page .record-list-item small { display: block; margin-top: 5px; }
 .style-analysis-page .record-list-item button { flex: 0 0 auto; }
 .style-analysis-page .empty-state { margin: 20px auto; }
+.archive-page { display: grid; gap: 18px; margin: 0 auto; max-width: 1240px; }
+.archive-page > .page-heading { margin-bottom: 0; }
+.archive-project-select, .archive-result-heading { align-items: end; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; }
+.archive-project-select .field-group { flex: 1 1 480px; }
+.archive-project-summary { margin-bottom: 0; margin-top: 18px; }
+.archive-scope-note { color: #027a48; font-size: .85rem; margin-bottom: 0; }
+.archive-guidance { background: #eef4ff; border: 1px solid #b2ddff; border-radius: 10px; color: #1849a9; margin: 0; padding: 14px 16px; }
+.archive-step { display: grid; gap: 10px; scroll-margin-top: 16px; }
+.archive-step-heading { align-items: center; display: flex; font-size: 1.18rem; gap: 12px; margin: 8px 0 0; }
+.archive-step-heading > span { align-items: center; background: #175cd3; border-radius: 50%; color: #fff; display: inline-flex; flex: 0 0 32px; height: 32px; justify-content: center; }
+.archive-step .card { display: grid; gap: 18px; }
+.archive-form-grid { align-items: start; display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.archive-form { align-content: start; border: 1px solid #eaecf0; border-radius: 10px; display: grid; gap: 12px; padding: 14px; }
+.archive-form h3 { margin: 0; }
+.archive-inline-fields { align-items: end; display: flex; flex-wrap: wrap; gap: 12px; }
+.archive-inline-fields > .field-group { flex: 1 1 160px; min-width: 150px; }
+.archive-inline-fields > .button { flex: 0 0 auto; }
+.archive-json-form { border-top: 1px solid #eaecf0; display: grid; gap: 12px; padding-top: 16px; }
+.archive-json-form .field-group { min-width: 0; }
+.archive-json-form textarea { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .82rem; line-height: 1.5; }
+.archive-adoption-panel { background: #f8f9fc; border: 1px solid #d0d5dd; border-radius: 10px; display: grid; gap: 12px; padding: 16px; }
+.archive-adoption-panel h3 { margin: 0; }
+.archive-check { align-items: center; display: flex; gap: 8px; }
+.archive-check input { min-height: 18px; width: 18px; }
+.archive-draft-identity { background: #ecfdf3; border-radius: 8px; color: #027a48; margin: 0; padding: 10px 12px; }
+.archive-busy, .archive-notice { border-radius: 8px; margin: 0; padding: 10px 14px; }
+.archive-busy { background: #eef4ff; color: #175cd3; }
+.archive-notice { background: #ecfdf3; color: #027a48; }
+.archive-error-card { border-color: #fecdca; }
+.archive-error-card h2, .archive-error-card [role="alert"] { color: #b42318; }
+.archive-conflict-actions { align-items: center; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; }
+.archive-conflict-actions p { color: #7a271a; flex: 1 1 360px; margin: 0; }
+.archive-result-card { min-width: 0; }
+.archive-result-heading { align-items: center; }
+.archive-result-heading h2 { margin: 0; }
+.archive-json-view { background: #f8f9fc; border: 1px solid #eaecf0; border-radius: 8px; font-size: .8rem; line-height: 1.5; margin: 0; max-height: 560px; overflow: auto; padding: 14px; white-space: pre-wrap; word-break: break-word; }
+.archive-page-navigation { align-items: center; background: #eef4ff; border: 1px solid #b2ddff; border-radius: 8px; color: #1849a9; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; padding: 10px 12px; }
+.archive-page code { overflow-wrap: anywhere; }
 
 @media (max-width: 720px) {
   .app-shell { display: block; }
@@ -203,4 +241,8 @@ label { color: #344054; font-size: .88rem; font-weight: 600; }
   .style-analysis-form { align-items: stretch; display: grid; grid-template-columns: 1fr; }
   .style-analysis-form .field-group { min-width: 0; }
   .style-analysis-nav { overflow-x: auto; }
+  .archive-inline-fields { align-items: stretch; display: grid; grid-template-columns: 1fr; }
+  .archive-inline-fields > .field-group { min-width: 0; }
+  .archive-inline-fields > .button { width: 100%; }
+  .archive-project-select { align-items: stretch; flex-direction: column; }
 }
