@@ -250,12 +250,19 @@ class InternalArchiveCurationService:
         curation_id: str,
         article_parse_run_id: str,
         article_post_ordinal: int,
+        *,
+        manual_revision: int | None = None,
     ) -> ManualMatchResolution:
         curation = _curation_id(curation_id)
         _run_id(article_parse_run_id)
         positive_int(article_post_ordinal, "article post ordinal")
+        if manual_revision is not None:
+            revision(manual_revision)
         return self.store.resolve_manual_match(
-            curation, article_parse_run_id, article_post_ordinal
+            curation,
+            article_parse_run_id,
+            article_post_ordinal,
+            manual_revision=manual_revision,
         )
 
     def manual_match_history(

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from novel_core._internal_archive_classification_models import ClassificationRunRecord
 from novel_core._internal_archive_curation_models import CurationInputValidationError
+from novel_core._internal_archive_semantic_context import SemanticC1ContextReader
 from novel_core._internal_archive_semantic_inputs import SemanticTaskInputReader
 from novel_core._internal_archive_semantic_models import (
     SemanticStoreNotInitializedError,
@@ -58,11 +59,13 @@ class CurationInputReader:
         workspace_id: str,
         classification_store: _ReadOnlyClassificationStore,
         semantic_store: _ReadOnlySemanticTaskStore,
+        context_reader: SemanticC1ContextReader,
     ) -> None:
         self.root = root
         self.workspace_id = workspace_id
         self.classification_store = classification_store
         self.semantic_store = semantic_store
+        self.context_reader = context_reader
 
     @classmethod
     def open(cls, workspace_root: Path) -> CurationInputReader:
@@ -94,6 +97,7 @@ class CurationInputReader:
             base.workspace_id,
             _ReadOnlyClassificationStore(base.root, base.workspace_id),
             _ReadOnlySemanticTaskStore(base.root, base.workspace_id),
+            base.context_reader,
         )
 
     def get_classification_run(

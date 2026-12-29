@@ -388,6 +388,21 @@ def test_manual_match_history_is_separate_and_keeps_i3_priority_rules(
         ).state
         == "unmatched"
     )
+    historical = service.manual_match_resolution(
+        run.curation_id,
+        listing.article_parse_run_id,
+        listing.article_post_ordinal,
+        manual_revision=1,
+    )
+    assert historical.state == "held"
+    assert historical.reason == "active_manual_hold"
+    with pytest.raises(CurationInputValidationError, match="history"):
+        service.manual_match_resolution(
+            run.curation_id,
+            listing.article_parse_run_id,
+            listing.article_post_ordinal,
+            manual_revision=3,
+        )
     history = service.manual_match_history(
         run.curation_id,
         listing.article_parse_run_id,

@@ -111,8 +111,21 @@ class _CurationStoreReader:
         curation_id: str,
         article_parse_run_id: str,
         article_post_ordinal: int,
+        *,
+        manual_revision: int | None = None,
     ) -> ManualMatchResolution:
         with closing(self._connect()) as connection:
+            current_revision = _max_revision(
+                connection, "manual_match_revisions", curation_id
+            )
+            if manual_revision is not None and (
+                not isinstance(manual_revision, int)
+                or isinstance(manual_revision, bool)
+                or not 0 <= manual_revision <= current_revision
+            ):
+                raise CurationInputValidationError(
+                    "manual match revision is outside the curation history"
+                )
             listing = connection.execute(
                 """SELECT 1 FROM curation_listings
                    WHERE curation_id = ? AND article_parse_run_id = ?
@@ -121,6 +134,19 @@ class _CurationStoreReader:
             ).fetchone()
             if listing is None:
                 raise CurationStoreSchemaError("curation listing was not found")
+            manual_revision_clause = (
+                "AND d2.batch_revision <= ? " if manual_revision is not None else ""
+            )
+            parameters: tuple[object, ...] = (
+                (
+                    manual_revision,
+                    curation_id,
+                    article_parse_run_id,
+                    article_post_ordinal,
+                )
+                if manual_revision is not None
+                else (curation_id, article_parse_run_id, article_post_ordinal)
+            )
             rows = connection.execute(
                 """SELECT c.candidate_ordinal, c.subject_key, c.mechanical_status,
                           d.decision
@@ -136,11 +162,13 @@ class _CurationStoreReader:
                           AND d2.article_parse_run_id = c.article_parse_run_id
                           AND d2.article_post_ordinal = c.article_post_ordinal
                           AND d2.candidate_ordinal = c.candidate_ordinal
-                    )
+                          """
+                + manual_revision_clause
+                + """    )
                    WHERE c.curation_id = ? AND c.article_parse_run_id = ?
                      AND c.article_post_ordinal = ?
                    ORDER BY c.candidate_ordinal""",
-                (curation_id, article_parse_run_id, article_post_ordinal),
+                parameters,
             ).fetchall()
         if not rows:
             return ManualMatchResolution(
