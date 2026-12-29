@@ -24,7 +24,6 @@ from novel_core.phase6_backup.manifest_support import (
     _validate_manifest_header,
     _verify_database_records,
     _verify_files,
-    _verify_stage_files,
 )
 from novel_core.phase6_backup.models import (
     AssetCandidate,
@@ -45,6 +44,10 @@ from novel_core.phase6_backup.models import (
     utc_now,
     validate_destination,
     validate_quiescence_evidence,
+)
+from novel_core.phase6_backup.stage_validation import (
+    validate_restore_report,
+    validate_stage_contents,
 )
 
 
@@ -215,15 +218,13 @@ def restore_stage(
     check_capacity(stage_parent, size_total)
 
     if stage.exists():
-        report_path = stage / "restore-report.json"
-        if not report_path.is_file():
-            raise BackupError("stage_destination_already_exists")
-        report = load_json(report_path)
-        if report.get("backup_set_id") != backup_set_id:
-            raise BackupError("stage_destination_already_exists")
-        stage_checks = _verify_stage_files(stage, files)
-        if stage_checks["status"] != "ok":
-            raise BackupError("existing_stage_verification_failed")
+        try:
+            stage_checks = validate_stage_contents(
+                stage, backup / "manifest.json", manifest
+            )
+            validate_restore_report(stage, manifest, stage_checks)
+        except BackupError as exc:
+            raise BackupError("existing_stage_verification_failed") from exc
         return OperationResult("complete", backup_set_id, stage, reused_existing=True)
 
     manifest_digest = sha256_file(backup / "manifest.json")[1]
@@ -260,19 +261,22 @@ def restore_stage(
 
     try:
         _copy_manifest_files(backup, work, files, plan, copied, state)
-        file_check = _verify_stage_files(work, files)
-        database_results = _verify_database_records(work, files, manifest["databases"])
-        registry_result = _registry_resolution(manifest, database_results)
-        check_results = _checks_from_database_results(database_results, registry_result)
-        raw_results = _check_raw_references(database_results, files)
-        check_results["raw_artifacts"] = _summary_check(raw_results)
-        check_results["project_metadata"] = _project_metadata_check_at_root(
-            work, database_results, files
+        backup_manifest_target = ensure_safe_child(work, "backup-manifest.json")
+        if backup_manifest_target.exists():
+            if sha256_file(backup_manifest_target) != sha256_file(
+                backup / "manifest.json"
+            ):
+                raise BackupError("stage_manifest_evidence_mismatch")
+        else:
+            shutil.copyfile(backup / "manifest.json", backup_manifest_target)
+        check_results = validate_stage_contents(
+            work,
+            backup / "manifest.json",
+            manifest,
+            report_optional=True,
+            allow_operation_state=True,
         )
-        check_results["stage_file_hashes"] = file_check
-        if file_check["status"] != "ok" or any(
-            check.get("status") != "ok" for check in check_results.values()
-        ):
+        if any(check.get("status") != "ok" for check in check_results.values()):
             state["status"] = "incomplete"
             state["updated_at_utc"] = utc_now()
             state["validation"] = check_results
@@ -290,7 +294,6 @@ def restore_stage(
             )
             raise BackupError("stage_validation_failed")
 
-        shutil.copyfile(backup / "manifest.json", work / "backup-manifest.json")
         report = dump_redacted_report(
             status="complete",
             backup_set_id=backup_set_id,
@@ -301,6 +304,8 @@ def restore_stage(
         )
         atomic_write_json(work / "restore-report.json", report)
         (work / "operation-state.json").unlink(missing_ok=True)
+        final_checks = validate_stage_contents(work, backup / "manifest.json", manifest)
+        validate_restore_report(work, manifest, final_checks)
         _publish_directory(work, stage)
         return OperationResult("complete", backup_set_id, stage)
     except Exception as exc:
