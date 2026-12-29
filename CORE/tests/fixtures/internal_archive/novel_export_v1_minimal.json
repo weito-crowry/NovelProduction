@@ -1,0 +1,80 @@
+{
+  "format": "aaarchive.novel-export",
+  "schema_version": 1,
+  "project_id": "<PROJECT_UUID>",
+  "curation_run_id": "<CURATION_ID>",
+  "revision": 1,
+  "completeness": {
+    "source_status": "succeeded",
+    "article_coverage": "complete"
+  },
+  "episode": {
+    "id": 1,
+    "episode_order": 1,
+    "order_state": "confirmed",
+    "title": "fixture episode",
+    "source_article_parse_id": null,
+    "source_article_title": null,
+    "articles": []
+  },
+  "counts": {
+    "total_items": 1,
+    "included": 1,
+    "exported_included": 1,
+    "excluded": 0,
+    "pending": 0,
+    "held": 0,
+    "stale": 0,
+    "unknown_order": 0
+  },
+  "relation_status_counts": {
+    "applied": 0,
+    "rejected": 0,
+    "pending": 0
+  },
+  "main_items": [
+    {
+      "item_id": 1,
+      "episode_id": 1,
+      "section": "main",
+      "role": "bonus",
+      "item_order": 0,
+      "reason": "fixture body included",
+      "classification_post_id": null,
+      "semantic_result_ids": [],
+      "semantic_work_belonging": "unknown",
+      "semantic_post_kind": "unknown",
+      "source": {
+        "article_parse_id": null,
+        "article_ordinal": null,
+        "post_parse_id": "<THREAD_PARSE_RUN_ID>",
+        "post_ordinal": 1,
+        "post_observation_id": null,
+        "original_post_id": null,
+        "original_post_number": 101,
+        "datetime_iso": null,
+        "datetime_raw": null
+      },
+      "body": {
+        "source_sha256": "<BODY_SHA256>",
+        "effective_text": "  first body\t\n　end  ",
+        "effective_sha256": "<BODY_SHA256>",
+        "segments": [
+          {
+            "ordinal": 1,
+            "start_cp": 0,
+            "end_cp": "<BODY_LENGTH>",
+            "effective_start_cp": 0,
+            "effective_end_cp": "<BODY_LENGTH>",
+            "source_sha256": "<BODY_SHA256>",
+            "effective_text": "  first body\t\n　end  ",
+            "effective_sha256": "<BODY_SHA256>"
+          }
+        ]
+      },
+      "relations": []
+    }
+  ],
+  "supplement_items": [],
+  "diagnostics": []
+}
