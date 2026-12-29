@@ -16,7 +16,8 @@ def test_external_migration_is_applied_and_has_exact_tables(tmp_path: Path) -> N
                 "SELECT version FROM schema_migrations ORDER BY version"
             )
         )
-        assert versions[-1] == "009_style_analysis_external_agent.sql"
+        assert versions[-1] == "010_archive_source_snapshots.sql"
+        assert "009_style_analysis_external_agent.sql" in versions
         tables = {
             row[0]
             for row in connection.execute(

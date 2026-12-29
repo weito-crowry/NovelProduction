@@ -5,9 +5,12 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from _support import initialize_test_work
 
 from novel_core.config import DatabaseConfig
 from novel_core.database import assert_database_integrity, open_database
+from novel_core.services.draft_service import DraftService
+from novel_core.services.narrative_service import NarrativeService
 
 MIGRATION_DIR = Path(__file__).resolve().parents[1] / "migrations"
 LEGACY_MIGRATIONS = (
@@ -23,6 +26,7 @@ ALL_MIGRATIONS = (
     "007_style_analysis_semantics.sql",
     "008_style_analysis_corpus_profile.sql",
     "009_style_analysis_external_agent.sql",
+    "010_archive_source_snapshots.sql",
 )
 
 
@@ -74,7 +78,7 @@ def _create_legacy_database(tmp_path: Path) -> tuple[Path, Path]:
     return db_path, legacy_dir
 
 
-def test_fresh_database_applies_exactly_migrations_001_to_005(tmp_path: Path) -> None:
+def test_fresh_database_applies_the_current_migration_inventory(tmp_path: Path) -> None:
     connection = _open(tmp_path / "fresh.db", MIGRATION_DIR)
     try:
         assert (
@@ -201,3 +205,48 @@ def test_structured_migration_has_required_order_and_foreign_key_guard() -> None
     ]
     assert positions == sorted(positions)
     assert "PRAGMA FOREIGN_KEYS = OFF" not in source.upper()
+
+
+def test_phase4_migration_preserves_existing_draft_history(tmp_path: Path) -> None:
+    before_phase4 = _copy_migrations(
+        MIGRATION_DIR,
+        tmp_path / "before-phase4-migrations",
+        ALL_MIGRATIONS[:-1],
+    )
+    database_path = tmp_path / "phase4-upgrade.db"
+    connection = _open(database_path, before_phase4)
+    initialize_test_work(connection, "Existing draft history")
+    narrative = NarrativeService(connection)
+    chapter = narrative.create_chapter("Chapter")
+    episode = narrative.create_episode(chapter.id, "Episode")
+    drafts = DraftService(connection)
+    first = drafts.save_draft(episode.id, plain_text="saved before Phase 4")
+    second = drafts.save_draft(
+        episode.id,
+        html="<p>second existing revision</p>",
+        expected_parent_draft_id=first.id,
+    )
+    migration_005_checksum = connection.execute(
+        "SELECT checksum FROM schema_migrations "
+        "WHERE version = '005_structured_drafts.sql'"
+    ).fetchone()[0]
+    connection.close()
+
+    upgraded = _open(database_path, MIGRATION_DIR)
+    try:
+        restored = DraftService(upgraded).history(episode.id)
+        assert [item.id for item in restored] == [first.id, second.id]
+        assert [item.revision for item in restored] == [1, 2]
+        assert (
+            upgraded.execute(
+                "SELECT checksum FROM schema_migrations "
+                "WHERE version = '005_structured_drafts.sql'"
+            ).fetchone()[0]
+            == migration_005_checksum
+        )
+        assert upgraded.execute(
+            "SELECT COUNT(*) FROM archive_source_snapshots"
+        ).fetchone() == (0,)
+        assert_database_integrity(upgraded)
+    finally:
+        upgraded.close()

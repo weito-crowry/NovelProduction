@@ -15,6 +15,7 @@ FOUNDATION_MIGRATION = "006_style_analysis_foundation.sql"
 SEMANTICS_MIGRATION = "007_style_analysis_semantics.sql"
 CORPUS_PROFILE_MIGRATION = "008_style_analysis_corpus_profile.sql"
 EXTERNAL_MIGRATION = "009_style_analysis_external_agent.sql"
+SOURCE_SNAPSHOT_MIGRATION = "010_archive_source_snapshots.sql"
 FOUNDATION_TABLES = (
     "style_jobs",
     "style_sources",
@@ -100,6 +101,7 @@ def test_legacy_migration_bytes_remain_unchanged(tmp_path: Path) -> None:
                     SEMANTICS_MIGRATION,
                     CORPUS_PROFILE_MIGRATION,
                     EXTERNAL_MIGRATION,
+                    SOURCE_SNAPSHOT_MIGRATION,
                 )
             )
         )

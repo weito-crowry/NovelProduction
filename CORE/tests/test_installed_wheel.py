@@ -16,6 +16,7 @@ MIGRATION_NAMES = (
     "007_style_analysis_semantics.sql",
     "008_style_analysis_corpus_profile.sql",
     "009_style_analysis_external_agent.sql",
+    "010_archive_source_snapshots.sql",
 )
 
 
@@ -119,6 +120,7 @@ with sqlite3.connect(db_path) as connection:
         ('007_style_analysis_semantics.sql',),
         ('008_style_analysis_corpus_profile.sql',),
         ('009_style_analysis_external_agent.sql',),
+        ('010_archive_source_snapshots.sql',),
     ]
     assert connection.execute(
         'SELECT slug, working_title FROM works'
