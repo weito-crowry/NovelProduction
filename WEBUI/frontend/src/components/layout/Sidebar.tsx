@@ -77,6 +77,7 @@ export function Sidebar({
         <NavLink className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")} to={`/projects/${encodeURIComponent(projectId)}/manuscript`} onClick={() => onClose(false)}>Manuscript</NavLink>
         <NavLink className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")} to={`/projects/${encodeURIComponent(projectId)}/canon`} onClick={() => onClose(false)}>Canon / History</NavLink>
         <NavLink className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")} to={`/projects/${encodeURIComponent(projectId)}/style-analysis`} onClick={() => onClose(false)}>文体分析</NavLink>
+        <NavLink className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")} to={`/projects/${encodeURIComponent(projectId)}/archive`} onClick={() => onClose(false)}>原作Archive</NavLink>
       </nav>
     </aside>
   );

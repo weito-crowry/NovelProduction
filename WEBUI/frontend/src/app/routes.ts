@@ -11,6 +11,7 @@ import { InformationPage } from "../features/information/InformationPage";
 import { CanonPage } from "../features/canon/CanonPage";
 import { ManuscriptPage } from "../features/manuscript/ManuscriptPage";
 import { StyleAnalysisPage } from "../features/styleAnalysis/StyleAnalysisPage";
+import { ArchivePage } from "../features/archive/ArchivePage";
 
 export const appRoutes: RouteObject[] = [
   { path: "/", element: createElement(ProjectPickerPage) },
@@ -49,6 +50,10 @@ export const appRoutes: RouteObject[] = [
   {
     path: "/projects/:projectId/style-analysis",
     element: createElement(StyleAnalysisPage),
+  },
+  {
+    path: "/projects/:projectId/archive",
+    element: createElement(ArchivePage),
   },
   {
     path: "/projects/:projectId/style-analysis/sources",
