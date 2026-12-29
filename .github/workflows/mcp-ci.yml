@@ -102,7 +102,8 @@ jobs:
             006_style_analysis_foundation.sql \
             007_style_analysis_semantics.sql \
             008_style_analysis_corpus_profile.sql \
-            009_style_analysis_external_agent.sql)"
+            009_style_analysis_external_agent.sql \
+            010_archive_source_snapshots.sql)"
           test "${actual_migrations}" = "${expected_migrations}"
           test ! -d MCP/migrations
           test "$(git rev-parse HEAD:CORE/migrations/001_initial.sql)" = \
