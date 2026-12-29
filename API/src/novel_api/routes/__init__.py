@@ -5,6 +5,7 @@ from novel_api.routes.characters import (
 )
 from novel_api.routes.health import router as health_router
 from novel_api.routes.information import router as information_router
+from novel_api.routes.integrated_archive import router as integrated_archive_router
 from novel_api.routes.integrated_projects import router as integrated_projects_router
 from novel_api.routes.narrative import router as narrative_router
 from novel_api.routes.projects import router as projects_router
@@ -20,6 +21,7 @@ __all__ = [
     "health_router",
     "information_router",
     "integrated_projects_router",
+    "integrated_archive_router",
     "narrative_router",
     "projects_router",
     "reader_router",

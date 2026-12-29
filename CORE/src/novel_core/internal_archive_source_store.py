@@ -13,6 +13,9 @@ from pathlib import Path, PurePosixPath
 from typing import Literal, Protocol
 from uuid import uuid4
 
+from novel_core._internal_archive_source_store_read import (
+    _InternalArchiveSourceStoreReader,
+)
 from novel_core._internal_archive_source_store_support import (
     _SEED_KINDS,
     DEFAULT_MAX_BYTES,
@@ -36,6 +39,7 @@ from novel_core._internal_archive_source_store_support import (
     _create_schema,
     _datetime_text,
     _migrate_v1_to_v2,
+    _migrate_v2_to_v3,
     _source_from_row,
     _source_identity_key,
     _timestamp,
@@ -85,7 +89,7 @@ def internal_archive_workspace_path(data_root: Path, workspace_id: str) -> Path:
     )
 
 
-class InternalArchiveSourceStore:
+class InternalArchiveSourceStore(_InternalArchiveSourceStoreReader):
     """Store local source metadata and immutable raw bytes in one new workspace."""
 
     def __init__(self, workspace_root: Path, *, max_bytes: int) -> None:
@@ -93,6 +97,7 @@ class InternalArchiveSourceStore:
         self.database_path = workspace_root / _DATABASE_NAME
         self.raw_root = workspace_root / "raw"
         self.max_bytes = max_bytes
+        self._read_only = False
 
     @classmethod
     def initialize(
@@ -167,7 +172,24 @@ class InternalArchiveSourceStore:
     def open(
         cls, workspace_root: Path, *, max_bytes: int = DEFAULT_MAX_BYTES
     ) -> InternalArchiveSourceStore:
-        """Open an existing store without creating directories or a database."""
+        """Open an existing store and apply supported schema migrations."""
+        return cls._open_existing(workspace_root, max_bytes=max_bytes, read_only=False)
+
+    @classmethod
+    def open_readonly(
+        cls, workspace_root: Path, *, max_bytes: int = DEFAULT_MAX_BYTES
+    ) -> InternalArchiveSourceStore:
+        """Open the current schema for reads without creating or migrating it."""
+        return cls._open_existing(workspace_root, max_bytes=max_bytes, read_only=True)
+
+    @classmethod
+    def _open_existing(
+        cls,
+        workspace_root: Path,
+        *,
+        max_bytes: int,
+        read_only: bool,
+    ) -> InternalArchiveSourceStore:
         _validate_max_bytes(max_bytes)
         try:
             root = Path(workspace_root).expanduser().resolve(strict=True)
@@ -190,9 +212,12 @@ class InternalArchiveSourceStore:
                 "the internal Archive store was not initialized"
             )
         store = cls(root, max_bytes=max_bytes)
+        store._read_only = read_only
         try:
             with closing(store._connect()) as connection:
-                _migrate_v1_to_v2(connection)
+                if not read_only:
+                    _migrate_v1_to_v2(connection)
+                    _migrate_v2_to_v3(connection)
                 _validate_schema(connection)
                 row = connection.execute(
                     "SELECT workspace_id FROM workspace_metadata WHERE singleton = 1"
@@ -240,6 +265,7 @@ class InternalArchiveSourceStore:
         archive_workspace_id: str | None = None,
         archive_project_uuid: str | None = None,
         archive_source_id: int | None = None,
+        owner_project_uuid: str | None = None,
         import_name: str | None = None,
         started_at: str | None = None,
         finished_at: str | None = None,
@@ -287,6 +313,11 @@ class InternalArchiveSourceStore:
         origin = _validate_archive_origin(
             archive_workspace_id, archive_project_uuid, archive_source_id
         )
+        normalized_owner_project_uuid = (
+            None
+            if owner_project_uuid is None
+            else _canonical_uuid(owner_project_uuid, "owner_project_uuid")
+        )
         explicit_created_at = None if created_at is None else _timestamp(created_at)
         capture_default = _timestamp(None)
         selected_started_at = _timestamp(
@@ -297,7 +328,9 @@ class InternalArchiveSourceStore:
         )
         digest = hashlib.sha256(content).hexdigest()
         relative_path = (PurePosixPath("raw") / f"{digest}.bin").as_posix()
-        identity_key = _source_identity_key(source_key, origin)
+        identity_key = _source_identity_key(
+            source_key, origin, normalized_owner_project_uuid
+        )
         created_raw = False
 
         try:
@@ -313,8 +346,9 @@ class InternalArchiveSourceStore:
                         """INSERT INTO sources (
                                source_id, identity_key, source_key, seed_kind,
                                created_at, provenance_json, archive_workspace_id,
-                               archive_project_uuid, archive_source_id
-                           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                               archive_project_uuid, archive_source_id,
+                               owner_project_uuid
+                           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                         (
                             source_id,
                             identity_key,
@@ -323,6 +357,7 @@ class InternalArchiveSourceStore:
                             effective_created_at,
                             provenance_json,
                             *origin,
+                            normalized_owner_project_uuid,
                         ),
                     )
                     source_row = connection.execute(
@@ -336,6 +371,7 @@ class InternalArchiveSourceStore:
                         created_at=explicit_created_at,
                         provenance_json=provenance_json,
                         origin=origin,
+                        owner_project_uuid=normalized_owner_project_uuid,
                     )
                 if source_row is None:
                     raise InternalArchiveStoreSchemaError(
@@ -442,45 +478,6 @@ class InternalArchiveSourceStore:
                 self._remove_unreferenced_raw(digest)
             raise
 
-    def get_source(self, source_id: str) -> InternalArchiveSource | None:
-        canonical_id = _canonical_uuid(source_id, "source_id")
-        with closing(self._connect()) as connection:
-            row = connection.execute(
-                "SELECT * FROM sources WHERE source_id = ?", (canonical_id,)
-            ).fetchone()
-        return None if row is None else _source_from_row(row)
-
-    def get_capture(self, capture_id: int) -> SourceCaptureRecord | None:
-        """Read the exact capture identity and its source metadata without mutation."""
-        if (
-            not isinstance(capture_id, int)
-            or isinstance(capture_id, bool)
-            or capture_id < 1
-        ):
-            raise ValueError("capture_id must be a positive integer")
-        with closing(self._connect()) as connection:
-            connection.execute("BEGIN")
-            capture_row = connection.execute(
-                "SELECT * FROM source_captures WHERE capture_id = ?", (capture_id,)
-            ).fetchone()
-            if capture_row is None:
-                return None
-            source_row = connection.execute(
-                "SELECT * FROM sources WHERE source_id = ?", (capture_row["source_id"],)
-            ).fetchone()
-            artifact_row = connection.execute(
-                "SELECT * FROM raw_artifacts WHERE sha256 = ?",
-                (capture_row["artifact_sha256"],),
-            ).fetchone()
-        if source_row is None or artifact_row is None:
-            raise InternalArchiveStoreSchemaError(
-                "source capture metadata is incomplete"
-            )
-        source = _source_from_row(source_row)
-        artifact = _artifact_from_row(artifact_row)
-        capture = _capture_from_row(capture_row, artifact)
-        return SourceCaptureRecord(source, capture)
-
     def read_raw(self, sha256: str) -> bytes:
         if not isinstance(sha256, str) or _SHA256.fullmatch(sha256) is None:
             raise RawArtifactIntegrityError("raw artifact hash is invalid")
@@ -498,8 +495,9 @@ class InternalArchiveSourceStore:
         return _read_verified_raw(path, sha256, artifact.size_bytes)
 
     def _connect(self) -> sqlite3.Connection:
+        mode = "ro" if self._read_only else "rw"
         connection = sqlite3.connect(
-            f"{self.database_path.as_uri()}?mode=rw", uri=True, timeout=5.0
+            f"{self.database_path.as_uri()}?mode={mode}", uri=True, timeout=5.0
         )
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")

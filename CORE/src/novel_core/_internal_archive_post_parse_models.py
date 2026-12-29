@@ -10,6 +10,7 @@ from novel_core.internal_archive_parsing.models import (
     PageKind,
     ParsePage,
     ParseStatus,
+    PostObservation,
 )
 
 ParseResultStatus = Literal["succeeded", "partial", "empty"]
@@ -75,3 +76,19 @@ class PostParseRunResult:
     record: PostParseRunRecord
     page: ParsePage
     reused: bool
+
+
+@dataclass(frozen=True, slots=True)
+class PostParseObservationPage:
+    observation: PostObservation
+    body_offset: int
+    next_body_offset: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class PostParseRunPage:
+    record: PostParseRunRecord
+    total_posts: int
+    offset: int
+    next_offset: int | None
+    posts: tuple[PostParseObservationPage, ...]

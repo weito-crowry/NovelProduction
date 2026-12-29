@@ -62,6 +62,7 @@ def acquire_local_file(
     store: InternalArchiveSourceStore,
     *,
     allowed_root: Path | None = None,
+    owner_project_uuid: str | None = None,
 ) -> StoredSource:
     """Read one explicitly supplied file and save it through the B1 store API.
 
@@ -116,6 +117,7 @@ def acquire_local_file(
         content,
         seed_kind="unknown",
         provenance_json=provenance_json,
+        owner_project_uuid=owner_project_uuid,
         import_name=import_name,
         started_at=started_at,
         finished_at=_timestamp(),

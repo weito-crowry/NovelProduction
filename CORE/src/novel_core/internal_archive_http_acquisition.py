@@ -143,6 +143,7 @@ def acquire_http_url(
     timeout_seconds: float = DEFAULT_HTTP_TIMEOUT_SECONDS,
     max_redirects: int = DEFAULT_MAX_REDIRECTS,
     seed_kind: str = "unknown",
+    owner_project_uuid: str | None = None,
     transport: httpx.BaseTransport | None = None,
     address_resolver: AddressResolver | None = None,
 ) -> StoredSource:
@@ -251,6 +252,7 @@ def acquire_http_url(
         content,
         seed_kind=seed_kind,
         provenance_json=provenance_json,
+        owner_project_uuid=owner_project_uuid,
         started_at=started_at,
         finished_at=finished_at,
         source_kind="http",

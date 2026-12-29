@@ -21,6 +21,8 @@ class ApiSettings:
     style_model_id: str | None = None
     style_model_api_key: str | None = None
     style_model_timeout_seconds: float = 60.0
+    archive_workspace_roots: tuple[Path, ...] = ()
+    archive_source_file_roots: tuple[Path, ...] = ()
 
     def __post_init__(self) -> None:
         if self.style_model_provider not in {"disabled", "openai_compatible"}:

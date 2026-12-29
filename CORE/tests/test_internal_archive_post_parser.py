@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from _internal_archive_post_parse_support import create_capture, create_parser
@@ -27,6 +29,8 @@ from novel_core.internal_archive_post_parse_store import InternalArchivePostPars
 from novel_core.internal_archive_post_parser import InternalArchivePostParser
 from novel_core.internal_archive_source_store import (
     InternalArchiveSourceStore,
+    InternalArchiveStoreNotInitializedError,
+    InternalArchiveStoreSchemaError,
     RawArtifactIntegrityError,
 )
 
@@ -302,3 +306,207 @@ def test_parse_store_is_explicit_separate_and_workspace_scoped(tmp_path: Path) -
     assert parse_a.count_runs() == 1
     assert parse_b.count_runs() == 1
     assert hashlib.sha256(story_db.read_bytes()).hexdigest() == story_digest
+
+
+def test_project_scoped_run_pages_join_readers_in_application_layer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source_store = InternalArchiveSourceStore.initialize(tmp_path / "workspace")
+    parse_store = InternalArchivePostParseStore.initialize(tmp_path / "workspace")
+    owner_project_uuid = str(uuid4())
+    foreign_project_uuid = str(uuid4())
+    records = []
+
+    for index in range(205):
+        stored = source_store.store_source_bytes(
+            f"fixture:owned:{index}",
+            f"owned capture {index}".encode(),
+            owner_project_uuid=owner_project_uuid,
+        )
+        result = parse_store.save_result(
+            run_id=f"{index + 1:064x}",
+            capture_id=stored.capture.capture_id,
+            raw_sha256=stored.capture.artifact.sha256,
+            seed_kind="thread",
+            source_url=f"https://example.test/owned/{index}",
+            requested_url=None,
+            final_url=None,
+            parser_id="fixture",
+            parser_version="1",
+            settings_json="{}",
+            encoding="utf-8",
+            encoding_source="test",
+            page=ParsePage("thread", "succeeded"),
+        )
+        records.append(result.record)
+
+    foreign = source_store.store_source_bytes(
+        "fixture:foreign", b"foreign", owner_project_uuid=foreign_project_uuid
+    )
+    foreign_run = parse_store.save_result(
+        run_id=f"{206:064x}",
+        capture_id=foreign.capture.capture_id,
+        raw_sha256=foreign.capture.artifact.sha256,
+        seed_kind="thread",
+        source_url="https://example.test/foreign",
+        requested_url=None,
+        final_url=None,
+        parser_id="fixture",
+        parser_version="1",
+        settings_json="{}",
+        encoding="utf-8",
+        encoding_source="test",
+        page=ParsePage("thread", "succeeded"),
+    )
+    legacy = source_store.store_source_bytes("fixture:legacy", b"legacy")
+    legacy_run = parse_store.save_result(
+        run_id=f"{207:064x}",
+        capture_id=legacy.capture.capture_id,
+        raw_sha256=legacy.capture.artifact.sha256,
+        seed_kind="thread",
+        source_url="https://example.test/legacy",
+        requested_url=None,
+        final_url=None,
+        parser_id="fixture",
+        parser_version="1",
+        settings_json="{}",
+        encoding="utf-8",
+        encoding_source="test",
+        page=ParsePage("thread", "succeeded"),
+    )
+    missing_capture_run = parse_store.save_result(
+        run_id=f"{208:064x}",
+        capture_id=999_999,
+        raw_sha256="a" * 64,
+        seed_kind="thread",
+        source_url="https://example.test/missing",
+        requested_url=None,
+        final_url=None,
+        parser_id="fixture",
+        parser_version="1",
+        settings_json="{}",
+        encoding="utf-8",
+        encoding_source="test",
+        page=ParsePage("thread", "succeeded"),
+    )
+
+    statements: list[str] = []
+    original_connect = sqlite3.connect
+
+    def trace_connect(*args, **kwargs) -> sqlite3.Connection:
+        connection = original_connect(*args, **kwargs)
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", trace_connect)
+    source_digest = hashlib.sha256(source_store.database_path.read_bytes()).hexdigest()
+    parse_digest = hashlib.sha256(parse_store.database_path.read_bytes()).hexdigest()
+    expected = sorted(records, key=lambda item: item.run_id)
+    expected.sort(key=lambda item: item.created_at, reverse=True)
+    first_total, first_page = parse_store.list_runs(
+        limit=75, offset=0, owner_project_uuid=owner_project_uuid
+    )
+    second_total, second_page = parse_store.list_runs(
+        limit=75, offset=75, owner_project_uuid=owner_project_uuid
+    )
+    third_total, third_page = parse_store.list_runs(
+        limit=75, offset=150, owner_project_uuid=owner_project_uuid
+    )
+
+    assert (first_total, second_total, third_total) == (205, 205, 205)
+    assert first_page == tuple(expected[:75])
+    assert second_page == tuple(expected[75:150])
+    assert third_page == tuple(expected[150:])
+    assert (
+        parse_store.get_run_page(
+            expected[0].run_id, owner_project_uuid=owner_project_uuid
+        )
+        is not None
+    )
+    assert (
+        parse_store.get_run_page(
+            expected[-1].run_id, owner_project_uuid=owner_project_uuid
+        )
+        is not None
+    )
+    assert (
+        parse_store.get_run_page(
+            foreign_run.record.run_id, owner_project_uuid=owner_project_uuid
+        )
+        is None
+    )
+    assert (
+        parse_store.get_run_page(
+            legacy_run.record.run_id, owner_project_uuid=owner_project_uuid
+        )
+        is None
+    )
+    assert (
+        parse_store.get_run_page(
+            missing_capture_run.record.run_id,
+            owner_project_uuid=owner_project_uuid,
+        )
+        is None
+    )
+    assert not any(
+        statement.lstrip().upper().startswith("ATTACH DATABASE")
+        for statement in statements
+    )
+    assert hashlib.sha256(source_store.database_path.read_bytes()).hexdigest() == (
+        source_digest
+    )
+    assert hashlib.sha256(parse_store.database_path.read_bytes()).hexdigest() == (
+        parse_digest
+    )
+
+
+def test_parse_run_gets_do_not_initialize_or_migrate_source_store(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    source_store = InternalArchiveSourceStore.initialize(workspace)
+    parse_store = InternalArchivePostParseStore.initialize(workspace)
+    owner_project_uuid = str(uuid4())
+    database_path = source_store.database_path
+
+    with closing(sqlite3.connect(database_path)) as connection:
+        connection.execute("ALTER TABLE sources DROP COLUMN owner_project_uuid")
+        connection.execute("PRAGMA user_version = 2")
+        connection.commit()
+    v2_digest = hashlib.sha256(database_path.read_bytes()).hexdigest()
+    parse_digest = hashlib.sha256(parse_store.database_path.read_bytes()).hexdigest()
+
+    with pytest.raises(InternalArchiveStoreSchemaError):
+        InternalArchivePostParseStore.open(workspace)
+    assert hashlib.sha256(database_path.read_bytes()).hexdigest() == v2_digest
+    with closing(sqlite3.connect(database_path)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert hashlib.sha256(parse_store.database_path.read_bytes()).hexdigest() == (
+        parse_digest
+    )
+
+    migrated_source_store = InternalArchiveSourceStore.open(workspace)
+    assert migrated_source_store.workspace_id == source_store.workspace_id
+    assert hashlib.sha256(database_path.read_bytes()).hexdigest() != v2_digest
+
+    parse_store = InternalArchivePostParseStore.open(workspace)
+    database_path.unlink()
+    with pytest.raises(InternalArchiveStoreNotInitializedError):
+        parse_store.list_runs(owner_project_uuid=owner_project_uuid)
+    assert not database_path.exists()
+
+
+def test_parse_run_reads_reject_unsupported_source_schema_without_changes(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    source_store = InternalArchiveSourceStore.initialize(workspace)
+    parse_store = InternalArchivePostParseStore.initialize(workspace)
+    with closing(sqlite3.connect(source_store.database_path)) as connection:
+        connection.execute("PRAGMA user_version = 4")
+        connection.commit()
+    before = source_store.database_path.read_bytes()
+
+    with pytest.raises(InternalArchiveStoreSchemaError):
+        parse_store.list_runs(owner_project_uuid=str(uuid4()))
+    assert source_store.database_path.read_bytes() == before

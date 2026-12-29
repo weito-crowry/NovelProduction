@@ -270,12 +270,20 @@ class InternalArchiveCurationService:
         curation_id: str,
         article_parse_run_id: str,
         article_post_ordinal: int,
+        *,
+        limit: int = 100,
+        offset: int = 0,
     ) -> tuple[ManualMatchDecisionRecord, ...]:
         curation = _curation_id(curation_id)
         _run_id(article_parse_run_id)
         positive_int(article_post_ordinal, "article post ordinal")
+        validate_page(limit, offset)
         return self.store.list_manual_decisions(
-            curation, article_parse_run_id, article_post_ordinal
+            curation,
+            article_parse_run_id,
+            article_post_ordinal,
+            limit=limit,
+            offset=offset,
         )
 
     def create_snapshot(

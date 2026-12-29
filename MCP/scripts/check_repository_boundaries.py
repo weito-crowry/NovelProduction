@@ -17,7 +17,9 @@ API_SQLITE_ALLOWED_PATHS = frozenset(
     {
         "novel_api/errors.py",
         "novel_api/integrated_project_archive_gateway.py",
+        "novel_api/integrated_archive_service.py",
         "novel_api/project_registry.py",
+        "novel_api/routes/integrated_archive_common.py",
         "novel_api/serialization.py",
         "novel_api/service_container.py",
     }

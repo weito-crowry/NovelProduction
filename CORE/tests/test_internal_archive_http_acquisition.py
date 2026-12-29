@@ -530,6 +530,7 @@ def test_v1_store_migrates_and_preserves_existing_local_file_capture(
                    FROM source_captures_v2"""
         )
         connection.execute("DROP TABLE source_captures_v2")
+        connection.execute("ALTER TABLE sources DROP COLUMN owner_project_uuid")
         connection.execute("PRAGMA user_version = 1")
         connection.commit()
 

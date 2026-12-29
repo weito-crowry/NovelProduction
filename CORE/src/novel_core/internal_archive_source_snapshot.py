@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import cast
 from uuid import uuid4
 
+from novel_core._internal_archive_episode_restore_export import page_document
 from novel_core._internal_archive_episode_restore_models import (
     EpisodeRestoreRevisionRecord,
 )
@@ -89,6 +90,42 @@ class InternalArchiveSourceSnapshotService:
     ) -> SourceSnapshot:
         """Read the Novel-owned copy without opening or resolving Archive."""
         return self._store.get_snapshot(snapshot_id, integrated_project_id)
+
+    def content_page(
+        self,
+        snapshot_id: str,
+        *,
+        integrated_project_id: str,
+        item_offset: int = 0,
+        body_offset: int = 0,
+        item_limit: int = 50,
+        byte_budget: int = 48_000,
+    ) -> dict[str, object]:
+        snapshot = self._store.get_snapshot(snapshot_id, integrated_project_id)
+        try:
+            return page_document(
+                snapshot.content,
+                item_offset=item_offset,
+                body_offset=body_offset,
+                item_limit=item_limit,
+                byte_budget=byte_budget,
+            )
+        except ValueError as error:
+            raise SourceSnapshotValidationError(str(error)) from error
+
+    def list_snapshots(
+        self, *, integrated_project_id: str, limit: int = 100, offset: int = 0
+    ) -> tuple[int, tuple[SourceSnapshot, ...]]:
+        return self._store.list_snapshots(
+            integrated_project_id, limit=limit, offset=offset
+        )
+
+    def list_adoptions(
+        self, *, integrated_project_id: str, limit: int = 100, offset: int = 0
+    ) -> tuple[int, tuple[SourceAdoption, ...]]:
+        return self._store.list_adoptions(
+            integrated_project_id, limit=limit, offset=offset
+        )
 
     def adopt(
         self,
