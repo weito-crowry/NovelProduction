@@ -278,6 +278,17 @@ export function ArchivePage() {
     if (identifier !== null) setter(identifier);
   }
 
+  function syncCurationRevisions(value: unknown) {
+    setIdentifier(value, ["current_revision"], setCurationRevision);
+    setIdentifier(value, ["manual_revision"], setManualRevision);
+  }
+
+  async function refreshCuration() {
+    const result = await archiveApi.getCuration(integratedProjectId, curationId);
+    syncCurationRevisions(result);
+    return result;
+  }
+
   function executeJson(
     label: string,
     text: string,
@@ -465,34 +476,34 @@ export function ArchivePage() {
         <section className="archive-step" aria-labelledby="archive-step-curation">
           <StepHeading number="4" id="archive-step-curation" title="curation候補・明示採否・手動照合" />
           <Card>
-            <JsonRequest label="curation作成 request（選択したtask/result/revision）" value={curationSelectionBody} onChange={setCurationSelectionBody} buttonLabel="curationを作成" disabled={!workflowReady || busy.length > 0} onSubmit={() => executeJson("curation作成", curationSelectionBody, (body) => archiveApi.createCuration(integratedProjectId, body), (result) => { setIdentifier(result, ["curation_id", "id"], setCurationId); setIdentifier(result, ["revision", "current_revision"], setCurationRevision); })} />
+            <JsonRequest label="curation作成 request（選択したtask/result/revision）" value={curationSelectionBody} onChange={setCurationSelectionBody} buttonLabel="curationを作成" disabled={!workflowReady || busy.length > 0} onSubmit={() => executeJson("curation作成", curationSelectionBody, (body) => archiveApi.createCuration(integratedProjectId, body), (result) => { setIdentifier(result, ["curation_id", "id"], setCurationId); syncCurationRevisions(result); })} />
             <div className="archive-inline-fields">
               <div className="field-group"><FieldLabel htmlFor="archive-curation-id">curation ID</FieldLabel><TextInput id="archive-curation-id" value={curationId} onChange={(event) => setCurationId(event.target.value)} /></div>
-              <div className="field-group"><FieldLabel htmlFor="archive-curation-revision">expected revision（画面状態）</FieldLabel><TextInput id="archive-curation-revision" type="number" min="0" value={curationRevision} onChange={(event) => setCurationRevision(event.target.value)} /></div>
+              <div className="field-group"><FieldLabel htmlFor="archive-curation-revision">curation expected revision（画面状態）</FieldLabel><TextInput id="archive-curation-revision" type="number" min="0" value={curationRevision} onChange={(event) => setCurationRevision(event.target.value)} /></div>
               <OffsetField label="curation一覧 offset" value={curationListOffset} onChange={setCurationListOffset} />
               <Button type="button" disabled={!workflowReady || busy.length > 0} onClick={() => void execute("curation一覧", () => archiveApi.listCurations(integratedProjectId, 100, numeric(curationListOffset)))}>curation一覧</Button>
-              <Button type="button" disabled={!workflowReady || !curationId || busy.length > 0} onClick={() => void execute("curation detail", () => archiveApi.getCuration(integratedProjectId, curationId), (result) => setIdentifier(result, ["revision", "current_revision"], (value) => setCurationRevision(value)))}>curation detail・revision再取得</Button>
+              <Button type="button" disabled={!workflowReady || !curationId || busy.length > 0} onClick={() => void execute("curation detail", refreshCuration)}>curation detail・revision再取得</Button>
               <OffsetField label="candidate offset" value={candidateOffset} onChange={setCandidateOffset} />
               <Button type="button" disabled={!workflowReady || !curationId || busy.length > 0} onClick={() => void execute("curation candidates page", () => archiveApi.listCurationCandidates(integratedProjectId, curationId, 100, numeric(candidateOffset)))}>candidate pageを取得</Button>
             </div>
-            <JsonRequest label="候補の明示採否（decision: adopt / exclude / hold / undecided、evidence_refs）" value={decisionBody} onChange={setDecisionBody} buttonLabel="expected revision付きで採否を記録" disabled={!workflowReady || !curationId || busy.length > 0} onSubmit={() => executeJson("curation decisions適用", decisionBody, (body) => archiveApi.applyCurationDecisions(integratedProjectId, curationId, { ...body, expected_revision: numeric(curationRevision) }), (result) => setIdentifier(result, ["revision", "current_revision"], (value) => setCurationRevision(value)), () => archiveApi.getCuration(integratedProjectId, curationId))} />
+            <JsonRequest label="候補の明示採否（decision: adopt / exclude / hold / undecided、evidence_refs）" value={decisionBody} onChange={setDecisionBody} buttonLabel="expected revision付きで採否を記録" disabled={!workflowReady || !curationId || busy.length > 0} onSubmit={() => executeJson("curation decisions適用", decisionBody, (body) => archiveApi.applyCurationDecisions(integratedProjectId, curationId, { ...body, expected_revision: numeric(curationRevision) }), (result) => setIdentifier(result, ["revision", "current_revision"], (value) => setCurationRevision(value)), refreshCuration)} />
             <div className="archive-inline-fields">
               <div className="field-group"><FieldLabel htmlFor="archive-history-subject">candidate history subject_key</FieldLabel><TextInput id="archive-history-subject" value={historySubjectKey} onChange={(event) => setHistorySubjectKey(event.target.value)} /></div>
               <OffsetField label="candidate history offset" value={candidateHistoryOffset} onChange={setCandidateHistoryOffset} />
               <Button type="button" disabled={!workflowReady || !curationId || !historySubjectKey || busy.length > 0} onClick={() => void execute("candidate decision history", () => archiveApi.getCurationCandidateHistory(integratedProjectId, curationId, historySubjectKey, 100, numeric(candidateHistoryOffset)))}>decision history</Button>
             </div>
-            <JsonRequest label="manual match decisions（expected revisionは画面状態から送信）" value={manualMatchBody} onChange={setManualMatchBody} buttonLabel="manual match decisionsを適用" disabled={!workflowReady || !curationId || busy.length > 0} onSubmit={() => executeJson("manual match decisions適用", manualMatchBody, (body) => archiveApi.applyManualMatchDecisions(integratedProjectId, curationId, { ...body, expected_revision: numeric(curationRevision) }), (result) => setIdentifier(result, ["revision", "current_revision"], (value) => setCurationRevision(value)), () => archiveApi.getCuration(integratedProjectId, curationId))} />
+            <JsonRequest label="manual match decisions（expected revisionはmanual revision画面状態から送信）" value={manualMatchBody} onChange={setManualMatchBody} buttonLabel="manual match decisionsを適用" disabled={!workflowReady || !curationId || busy.length > 0} onSubmit={() => executeJson("manual match decisions適用", manualMatchBody, (body) => archiveApi.applyManualMatchDecisions(integratedProjectId, curationId, { ...body, expected_revision: numeric(manualRevision) }), (result) => setIdentifier(result, ["revision"], (value) => setManualRevision(value)), refreshCuration)} />
             <div className="archive-inline-fields">
               <div className="field-group"><FieldLabel htmlFor="archive-manual-parse-run">article parse run ID</FieldLabel><TextInput id="archive-manual-parse-run" value={manualParseRunId} onChange={(event) => setManualParseRunId(event.target.value)} /></div>
               <div className="field-group"><FieldLabel htmlFor="archive-manual-post-ordinal">article post ordinal</FieldLabel><TextInput id="archive-manual-post-ordinal" type="number" min="1" value={manualPostOrdinal} onChange={(event) => setManualPostOrdinal(event.target.value)} /></div>
-              <div className="field-group"><FieldLabel htmlFor="archive-manual-revision">manual revision（任意）</FieldLabel><TextInput id="archive-manual-revision" type="number" min="0" value={manualRevision} onChange={(event) => setManualRevision(event.target.value)} /></div>
+              <div className="field-group"><FieldLabel htmlFor="archive-manual-revision">manual match expected revision（画面状態）</FieldLabel><TextInput id="archive-manual-revision" type="number" min="0" value={manualRevision} onChange={(event) => setManualRevision(event.target.value)} /></div>
               <OffsetField label="manual history offset" value={manualHistoryOffset} onChange={setManualHistoryOffset} />
-              <Button type="button" disabled={!workflowReady || !curationId || !manualParseRunId || busy.length > 0} onClick={() => void execute("manual match resolution", () => archiveApi.getManualMatchResolution(integratedProjectId, curationId, manualParseRunId, Number(manualPostOrdinal), manualRevision ? Number(manualRevision) : undefined))}>manual resolution</Button>
+              <Button type="button" disabled={!workflowReady || !curationId || !manualParseRunId || busy.length > 0} onClick={() => void execute("manual match resolution", () => archiveApi.getManualMatchResolution(integratedProjectId, curationId, manualParseRunId, Number(manualPostOrdinal), numeric(manualRevision)))}>manual resolution</Button>
               <Button type="button" disabled={!workflowReady || !curationId || !manualParseRunId || busy.length > 0} onClick={() => void execute("manual match history", () => archiveApi.getManualMatchHistory(integratedProjectId, curationId, manualParseRunId, Number(manualPostOrdinal), 100, numeric(manualHistoryOffset)))}>manual history</Button>
             </div>
             <div className="archive-inline-fields">
               <div className="field-group"><FieldLabel htmlFor="archive-snapshot-order">確定順のsubject key（1行に1つ）</FieldLabel><textarea id="archive-snapshot-order" className="field-control" rows={3} value={orderedSubjectKeys} onChange={(event) => setOrderedSubjectKeys(event.target.value)} /></div>
-              <Button type="button" disabled={!workflowReady || !curationId || busy.length > 0} onClick={() => void execute("immutable curation snapshot作成", () => archiveApi.createCurationSnapshot(integratedProjectId, curationId, { expected_revision: numeric(curationRevision), ordered_subject_keys: orderedSubjectKeys.split(/\r?\n/).map((key) => key.trim()).filter(Boolean) }), (result) => setIdentifier(result, ["curation_snapshot_id", "snapshot_id", "id"], (value) => setSnapshotId(value)), () => archiveApi.getCuration(integratedProjectId, curationId))}>順序を確定してsnapshot作成</Button>
+              <Button type="button" disabled={!workflowReady || !curationId || busy.length > 0} onClick={() => void execute("immutable curation snapshot作成", () => archiveApi.createCurationSnapshot(integratedProjectId, curationId, { expected_revision: numeric(curationRevision), ordered_subject_keys: orderedSubjectKeys.split(/\r?\n/).map((key) => key.trim()).filter(Boolean) }), (result) => setIdentifier(result, ["curation_snapshot_id", "snapshot_id", "id"], (value) => setSnapshotId(value)), refreshCuration)}>順序を確定してsnapshot作成</Button>
               <div className="field-group"><FieldLabel htmlFor="archive-snapshot-id">curation snapshot ID</FieldLabel><TextInput id="archive-snapshot-id" type="number" min="1" value={snapshotId} onChange={(event) => setSnapshotId(event.target.value)} /></div>
               <OffsetField label="curation snapshot offset" value={curationSnapshotOffset} onChange={setCurationSnapshotOffset} />
               <Button type="button" disabled={!workflowReady || !curationId || busy.length > 0} onClick={() => void execute("curation snapshot一覧", () => archiveApi.listCurationSnapshots(integratedProjectId, curationId, 50, numeric(curationSnapshotOffset)))}>snapshot一覧</Button>

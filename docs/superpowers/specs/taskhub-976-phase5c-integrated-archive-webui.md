@@ -31,8 +31,12 @@ Local acquisition sends only `source_root_index` and `relative_path`.
 | Novel source and adoption | Capture/read/page a Novel-owned source snapshot, select an episode in the matching Novel project, read its current draft identity, and explicitly adopt the source snapshot | `.../source-snapshots*`, `.../source-adoptions` and the existing Novel draft read route |
 
 The UI keeps the selected UUID, curation expected revision, manual-match
-revision, curation snapshot ID, restore ID/revision, source-snapshot ID, and
-target draft ID/revision in screen state. Selection and multi-record request
+expected revision, curation snapshot ID, restore ID/revision, source-snapshot
+ID, and target draft ID/revision in screen state. Curation receipt
+`current_revision` and `manual_revision` hydrate their matching fields;
+manual-decision receipt `revision` updates only manual-match state. Manual
+decision requests use the manual revision, while curation decisions and
+snapshot creation use the current curation revision. Selection and multi-record request
 payloads use strict REST-shaped fields. API response JSON is retained intact so
 `partial`, `unknown`, `hold`, `undecided`, and `evidence_refs` remain visible.
 
@@ -59,7 +63,8 @@ its separate explicit control is checked.
 and `VERSION_CONFLICT` remain the REST error codes shown by the shared client.
 The page shows HTTP status, code, message, and details. On
 `VERSION_CONFLICT`, it never retries a write. A user-triggered refresh reads the
-curation or target draft state; the user must review it before another action.
+curation receipt and synchronizes both independent revision fields, or reads the
+target draft state; the user must review it before another action.
 
 ## Acceptance coverage
 

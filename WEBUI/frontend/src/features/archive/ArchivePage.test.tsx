@@ -103,15 +103,15 @@ describe("ArchivePage", () => {
         postCount += 1;
         return response({ error: { code: "VERSION_CONFLICT", message: "revision is stale", details: { current_revision: 9 } } }, 409);
       }
-      if (url.pathname.endsWith("/curations/cur-1") && init?.method !== "POST") return archiveResult({ curation_id: "cur-1", revision: 9, status: "partial" });
+      if (url.pathname.endsWith("/curations/cur-1") && init?.method !== "POST") return archiveResult({ curation_id: "cur-1", current_revision: 9, manual_revision: 0, status: "partial" });
       return baseFetch(url.pathname, init) ?? response({ error: { code: "NOT_FOUND", message: "Not found" } }, 404);
     });
     renderPage(fetchMock as typeof fetch);
     const user = userEvent.setup();
     await selectProject(user);
     await user.type(screen.getByLabelText("curation ID"), "cur-1");
-    await user.clear(screen.getByLabelText("expected revision（画面状態）"));
-    await user.type(screen.getByLabelText("expected revision（画面状態）"), "8");
+    await user.clear(screen.getByLabelText("curation expected revision（画面状態）"));
+    await user.type(screen.getByLabelText("curation expected revision（画面状態）"), "8");
     fireEvent.change(screen.getByLabelText(/候補の明示採否/), { target: { value: JSON.stringify({ actor_label: "human", operations: [{ subject_key: "s1", decision: "hold", reason: "review", evidence_refs: [] }] }) } });
     await user.click(screen.getByRole("button", { name: "expected revision付きで採否を記録" }));
 
@@ -121,9 +121,100 @@ describe("ArchivePage", () => {
     await user.click(screen.getByRole("button", { name: "最新状態を再取得" }));
 
     await screen.findByText(/"current_revision"|"revision": 9/);
+    expect(screen.getByLabelText("curation expected revision（画面状態）")).toHaveValue(9);
     expect(postCount).toBe(1);
     const write = fetchMock.mock.calls.find(([path, init]) => String(path).endsWith("/curations/cur-1/decisions") && init?.method === "POST");
     expect(JSON.parse(String(write?.[1]?.body))).toMatchObject({ expected_revision: 8, operations: [{ decision: "hold", subject_key: "s1" }] });
+  }, 15000);
+
+  it("keeps curation and manual match revisions independent through manual apply and snapshot", async () => {
+    let manualRevision = 0;
+    const manualBodies: Record<string, unknown>[] = [];
+    const snapshotBodies: Record<string, unknown>[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://test");
+      if (url.pathname.endsWith("/curations/cur-1/manual-match-decisions") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        manualBodies.push(body);
+        manualRevision = 1;
+        return archiveResult({ curation_id: "cur-1", revision: manualRevision, operation_count: 1, reused: false });
+      }
+      if (url.pathname.endsWith("/curations/cur-1/snapshots") && init?.method === "POST") {
+        snapshotBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return archiveResult({ snapshot_id: 7, curation_id: "cur-1", revision: 1 });
+      }
+      if (url.pathname.endsWith("/curations/cur-1") && init?.method !== "POST") {
+        return archiveResult({ curation_id: "cur-1", current_revision: 1, manual_revision: manualRevision });
+      }
+      return baseFetch(url.pathname, init) ?? response({ error: { code: "NOT_FOUND", message: "Not found" } }, 404);
+    });
+    renderPage(fetchMock as typeof fetch);
+    const user = userEvent.setup();
+    await selectProject(user);
+    await user.type(screen.getByLabelText("curation ID"), "cur-1");
+    await user.click(screen.getByRole("button", { name: "curation detail・revision再取得" }));
+    await screen.findByText(/"current_revision": 1/);
+    await waitFor(() => {
+      expect(screen.getByLabelText("curation expected revision（画面状態）")).toHaveValue(1);
+      expect(screen.getByLabelText("manual match expected revision（画面状態）")).toHaveValue(0);
+    });
+
+    fireEvent.change(screen.getByLabelText(/manual match decisions/), {
+      target: { value: JSON.stringify({ actor_label: "human", operations: [{ article_parse_run_id: "parse-1", article_post_ordinal: 1, candidate_ordinal: 0, subject_key: "s1", decision: "adopt", reason: "matched", evidence_refs: [] }] }) },
+    });
+    await user.click(screen.getByRole("button", { name: "manual match decisionsを適用" }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("manual match expected revision（画面状態）")).toHaveValue(1);
+    });
+    expect(manualBodies).toHaveLength(1);
+    expect(manualBodies[0]).toMatchObject({ expected_revision: 0 });
+    expect(screen.getByLabelText("curation expected revision（画面状態）")).toHaveValue(1);
+
+    await user.click(screen.getByRole("button", { name: "順序を確定してsnapshot作成" }));
+    await waitFor(() => expect(snapshotBodies).toHaveLength(1));
+    expect(snapshotBodies[0]).toMatchObject({ expected_revision: 1 });
+    expect(screen.getByLabelText("curation expected revision（画面状態）")).toHaveValue(1);
+    expect(screen.getByLabelText("manual match expected revision（画面状態）")).toHaveValue(1);
+  }, 15000);
+
+  it("refreshes only manual match revision after its VERSION_CONFLICT without retrying the POST", async () => {
+    let curationReads = 0;
+    let postCount = 0;
+    const manualBodies: Record<string, unknown>[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://test");
+      if (url.pathname.endsWith("/curations/cur-1/manual-match-decisions") && init?.method === "POST") {
+        postCount += 1;
+        manualBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return response({ error: { code: "VERSION_CONFLICT", message: "manual revision is stale", details: { current_revision: 2 } } }, 409);
+      }
+      if (url.pathname.endsWith("/curations/cur-1") && init?.method !== "POST") {
+        curationReads += 1;
+        return archiveResult({ curation_id: "cur-1", current_revision: 1, manual_revision: curationReads === 1 ? 0 : 2 });
+      }
+      return baseFetch(url.pathname, init) ?? response({ error: { code: "NOT_FOUND", message: "Not found" } }, 404);
+    });
+    renderPage(fetchMock as typeof fetch);
+    const user = userEvent.setup();
+    await selectProject(user);
+    await user.type(screen.getByLabelText("curation ID"), "cur-1");
+    await user.click(screen.getByRole("button", { name: "curation detail・revision再取得" }));
+    await waitFor(() => expect(screen.getByLabelText("manual match expected revision（画面状態）")).toHaveValue(0));
+    fireEvent.change(screen.getByLabelText(/manual match decisions/), {
+      target: { value: JSON.stringify({ actor_label: "human", operations: [{ article_parse_run_id: "parse-1", article_post_ordinal: 1, candidate_ordinal: 0, subject_key: "s1", decision: "hold", reason: "review", evidence_refs: [] }] }) },
+    });
+    await user.click(screen.getByRole("button", { name: "manual match decisionsを適用" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("VERSION_CONFLICT");
+    expect(postCount).toBe(1);
+    expect(manualBodies[0]).toMatchObject({ expected_revision: 0 });
+    await user.click(screen.getByRole("button", { name: "最新状態を再取得" }));
+    await waitFor(() => expect(screen.getByLabelText("manual match expected revision（画面状態）")).toHaveValue(2));
+
+    expect(screen.getByLabelText("curation expected revision（画面状態）")).toHaveValue(1);
+    expect(postCount).toBe(1);
+    expect(curationReads).toBe(2);
   }, 15000);
 
   it("shows REST validation failures without retrying the source write", async () => {
