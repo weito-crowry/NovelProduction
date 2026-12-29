@@ -89,6 +89,66 @@ class InternalArchiveSourceSnapshotStore:
             raise SourceSnapshotNotFoundError("source snapshot was not found")
         return self._snapshot_from_row(row)
 
+    def list_snapshots(
+        self, integrated_project_id: str, *, limit: int = 100, offset: int = 0
+    ) -> tuple[int, tuple[SourceSnapshot, ...]]:
+        _validate_page(limit, offset)
+        total_row = self._connection.execute(
+            "SELECT COUNT(*) FROM archive_source_snapshots "
+            "WHERE integrated_project_id = ?",
+            (integrated_project_id,),
+        ).fetchone()
+        cursor = self._connection.execute(
+            """SELECT * FROM archive_source_snapshots
+               WHERE integrated_project_id = ? ORDER BY created_at DESC, snapshot_id
+               LIMIT ? OFFSET ?""",
+            (integrated_project_id, limit, offset),
+        )
+        rows = cursor.fetchall()
+        items = tuple(
+            self._snapshot_from_row(
+                {str(column[0]): row[column[0]] for column in cursor.description or ()}
+            )
+            for row in rows
+        )
+        return (0 if total_row is None else int(total_row[0]), items)
+
+    def list_adoptions(
+        self, integrated_project_id: str, *, limit: int = 100, offset: int = 0
+    ) -> tuple[int, tuple[SourceAdoption, ...]]:
+        _validate_page(limit, offset)
+        total_row = self._connection.execute(
+            "SELECT COUNT(*) FROM archive_source_adoptions "
+            "WHERE integrated_project_id = ?",
+            (integrated_project_id,),
+        ).fetchone()
+        cursor = self._connection.execute(
+            """SELECT adoption_id, integrated_project_id, snapshot_id, episode_id,
+                      expected_draft_id, expected_revision, draft_id, draft_revision,
+                      reason, text_changed, created_at
+               FROM archive_source_adoptions WHERE integrated_project_id = ?
+               ORDER BY created_at DESC, adoption_id LIMIT ? OFFSET ?""",
+            (integrated_project_id, limit, offset),
+        )
+        columns = tuple(str(column[0]) for column in cursor.description or ())
+        items = tuple(
+            SourceAdoption(
+                str(values["adoption_id"]),
+                str(values["integrated_project_id"]),
+                str(values["snapshot_id"]),
+                cast(int, values["episode_id"]),
+                cast(int, values["expected_draft_id"]),
+                cast(int, values["expected_revision"]),
+                cast(int, values["draft_id"]),
+                cast(int, values["draft_revision"]),
+                str(values["reason"]),
+                bool(values["text_changed"]),
+                str(values["created_at"]),
+            )
+            for values in (_row_mapping(row, columns) for row in cursor.fetchall())
+        )
+        return (0 if total_row is None else int(total_row[0]), items)
+
     def insert_adoption(self, adoption: SourceAdoption, *, work_id: int) -> None:
         self._connection.execute(
             """INSERT INTO archive_source_adoptions (
@@ -161,13 +221,29 @@ def _fetch_row(
     row = cursor.fetchone()
     if row is None:
         return None
+    columns = tuple(str(column[0]) for column in cursor.description or ())
+    return _row_mapping(row, columns)
+
+
+def _row_mapping(
+    row: sqlite3.Row | tuple[object, ...],
+    columns: tuple[str, ...],
+) -> dict[str, object]:
     if isinstance(row, sqlite3.Row):
-        return {str(column[0]): row[column[0]] for column in cursor.description or ()}
-    return {
-        str(column[0]): value
-        for column, value in zip(cursor.description or (), row, strict=True)
-    }
+        return {column: row[column] for column in columns}
+    return {column: value for column, value in zip(columns, row, strict=True)}
 
 
 def _canonical_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _validate_page(limit: int, offset: int) -> None:
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+    if (
+        not isinstance(offset, int)
+        or isinstance(offset, bool)
+        or not 0 <= offset <= 1_000_000
+    ):
+        raise ValueError("offset must be between 0 and 1000000")

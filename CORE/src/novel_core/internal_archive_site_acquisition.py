@@ -58,6 +58,7 @@ def acquire_site_sources(
     store: InternalArchiveSourceStore,
     *,
     max_targets: int = _DEFAULT_MAX_TARGETS,
+    owner_project_uuid: str | None = None,
     transport_factory: TransportFactory | None = None,
     address_resolver: AddressResolver | None = None,
 ) -> SiteAcquisitionResult:
@@ -133,6 +134,7 @@ def acquire_site_sources(
                     site_url.canonical_url,
                     store,
                     seed_kind=site_url.seed_kind,
+                    owner_project_uuid=owner_project_uuid,
                     transport=(
                         None if transport_factory is None else transport_factory()
                     ),

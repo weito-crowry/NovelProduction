@@ -72,7 +72,7 @@ class SemanticTaskInputReader:
             raise SemanticStoreOwnershipError(
                 "B1, C1, and C2-A stores must share an internal workspace"
             )
-        cls._require_version(source_path, 2, "B1 source")
+        cls._require_version(source_path, 3, "B1 source")
         cls._require_version(parse_path, 1, "C1 parse")
         cls._require_version(classification_path, 1, "C2-A classification")
         return cls(

@@ -7,6 +7,7 @@ import sqlite3
 from contextlib import closing
 from typing import cast
 
+from novel_core._internal_archive_curation_helpers import validate_page
 from novel_core._internal_archive_curation_models import (
     CurationArticleCoverage,
     CurationCandidate,
@@ -17,6 +18,7 @@ from novel_core._internal_archive_curation_models import (
     CurationInputValidationError,
     CurationPage,
     CurationProposal,
+    CurationRecordNotFoundError,
     CurationRunReceipt,
     CurationSnapshot,
     CurationSnapshotItem,
@@ -32,6 +34,24 @@ class _CurationStoreReader:
     def _connect(self) -> sqlite3.Connection:
         raise NotImplementedError
 
+    def list_receipts(
+        self, project_uuid: str, *, limit: int = 100, offset: int = 0
+    ) -> tuple[int, tuple[CurationRunReceipt, ...]]:
+        validate_page(limit, offset)
+        with closing(self._connect()) as connection:
+            total_row = connection.execute(
+                "SELECT COUNT(*) FROM curation_runs WHERE project_uuid = ?",
+                (project_uuid,),
+            ).fetchone()
+            rows = connection.execute(
+                """SELECT curation_id FROM curation_runs
+                   WHERE project_uuid = ? ORDER BY created_at DESC, curation_id
+                   LIMIT ? OFFSET ?""",
+                (project_uuid, limit, offset),
+            ).fetchall()
+        items = tuple(self.get_receipt(str(row["curation_id"])) for row in rows)
+        return (0 if total_row is None else int(total_row[0]), items)
+
     def get_receipt(
         self, curation_id: str, *, reused: bool = False
     ) -> CurationRunReceipt:
@@ -46,7 +66,7 @@ class _CurationStoreReader:
                 (curation_id,),
             ).fetchone()
             if row is None:
-                raise CurationStoreSchemaError("curation run was not found")
+                raise CurationRecordNotFoundError("curation run was not found")
             current = _max_revision(connection, "curation_revisions", curation_id)
             manual = _max_revision(connection, "manual_match_revisions", curation_id)
         return CurationRunReceipt(
@@ -105,6 +125,60 @@ class _CurationStoreReader:
             counts,
             revision,
         )
+
+    def list_snapshots(
+        self, curation_id: str, *, limit: int = 100, offset: int = 0
+    ) -> tuple[int, tuple[CurationSnapshot, ...]]:
+        validate_page(limit, offset)
+        with closing(self._connect()) as connection:
+            total_row = connection.execute(
+                "SELECT COUNT(*) FROM curation_snapshots WHERE curation_id = ?",
+                (curation_id,),
+            ).fetchone()
+            rows = connection.execute(
+                """SELECT snapshot_id FROM curation_snapshots
+                   WHERE curation_id = ? ORDER BY curation_revision, snapshot_id
+                   LIMIT ? OFFSET ?""",
+                (curation_id, limit, offset),
+            ).fetchall()
+        items = tuple(self.get_snapshot(int(row["snapshot_id"])) for row in rows)
+        return (0 if total_row is None else int(total_row[0]), items)
+
+    def list_decision_history(
+        self,
+        curation_id: str,
+        subject_key: str,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[int, tuple[dict[str, object], ...]]:
+        validate_page(limit, offset)
+        with closing(self._connect()) as connection:
+            total_row = connection.execute(
+                """SELECT COUNT(*) FROM curation_decisions
+                   WHERE curation_id = ? AND subject_key = ?""",
+                (curation_id, subject_key),
+            ).fetchone()
+            rows = connection.execute(
+                """SELECT * FROM curation_decisions
+                   WHERE curation_id = ? AND subject_key = ?
+                   ORDER BY revision DESC LIMIT ? OFFSET ?""",
+                (curation_id, subject_key, limit, offset),
+            ).fetchall()
+        items = tuple(
+            {
+                "curation_id": str(row["curation_id"]),
+                "subject_key": str(row["subject_key"]),
+                "revision": int(row["revision"]),
+                "decision": str(row["decision"]),
+                "reason": str(row["reason"]),
+                "evidence_refs": _evidence_refs(str(row["evidence_json"])),
+                "actor_label": str(row["actor_label"]),
+                "created_at": str(row["created_at"]),
+            }
+            for row in rows
+        )
+        return (0 if total_row is None else int(total_row[0]), items)
 
     def resolve_manual_match(
         self,
@@ -241,14 +315,24 @@ class _CurationStoreReader:
         curation_id: str,
         article_parse_run_id: str,
         article_post_ordinal: int,
+        *,
+        limit: int = 100,
+        offset: int = 0,
     ) -> tuple[ManualMatchDecisionRecord, ...]:
+        validate_page(limit, offset)
         with closing(self._connect()) as connection:
             rows = connection.execute(
                 """SELECT * FROM manual_match_decisions
                    WHERE curation_id = ? AND article_parse_run_id = ?
                      AND article_post_ordinal = ?
-                   ORDER BY candidate_ordinal, revision""",
-                (curation_id, article_parse_run_id, article_post_ordinal),
+                   ORDER BY candidate_ordinal, revision LIMIT ? OFFSET ?""",
+                (
+                    curation_id,
+                    article_parse_run_id,
+                    article_post_ordinal,
+                    limit,
+                    offset,
+                ),
             ).fetchall()
         return tuple(
             ManualMatchDecisionRecord(
@@ -277,7 +361,7 @@ class _CurationStoreReader:
                 (snapshot_id,),
             ).fetchone()
             if row is None:
-                raise CurationStoreSchemaError("curation snapshot was not found")
+                raise CurationRecordNotFoundError("curation snapshot was not found")
             items = connection.execute(
                 """SELECT * FROM curation_snapshot_items
                    WHERE snapshot_id = ? ORDER BY ordinal""",

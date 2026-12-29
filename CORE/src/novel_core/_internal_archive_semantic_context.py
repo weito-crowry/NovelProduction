@@ -247,7 +247,7 @@ class SemanticC1ContextReader:
     def _validate_project_capture(self, capture_id: int, project_uuid: str) -> None:
         with closing(self._connect(self.source_path)) as connection:
             row = connection.execute(
-                """SELECT s.archive_project_uuid
+                """SELECT s.archive_project_uuid, s.owner_project_uuid
                    FROM source_captures AS c JOIN sources AS s
                      ON s.source_id = c.source_id
                    WHERE c.capture_id = ?""",
@@ -261,4 +261,9 @@ class SemanticC1ContextReader:
         if source_project is not None and str(source_project) != project_uuid:
             raise SemanticInputValidationError(
                 "C1 parse run source belongs to another project"
+            )
+        owner_project = row["owner_project_uuid"]
+        if owner_project is not None and str(owner_project) != project_uuid:
+            raise SemanticInputValidationError(
+                "C1 parse run source belongs to another integrated project"
             )

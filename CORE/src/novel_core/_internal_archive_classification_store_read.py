@@ -60,6 +60,69 @@ class _ClassificationStoreReader:
             str(row["created_at"]),
         )
 
+    def list_author_identities(
+        self, project_uuid: str, *, limit: int = 100, offset: int = 0
+    ) -> tuple[int, tuple[AuthorIdentityRecord, ...]]:
+        _validate_page(limit, offset)
+        with closing(self._connect()) as connection:
+            total_row = connection.execute(
+                "SELECT COUNT(*) FROM author_identities WHERE project_uuid = ?",
+                (project_uuid,),
+            ).fetchone()
+            rows = connection.execute(
+                """SELECT identity_id FROM author_identities
+                   WHERE project_uuid = ? ORDER BY created_at, identity_id
+                   LIMIT ? OFFSET ?""",
+                (project_uuid, limit, offset),
+            ).fetchall()
+        items = tuple(
+            item
+            for row in rows
+            if (item := self.get_author_identity(str(row["identity_id"]), project_uuid))
+            is not None
+        )
+        return (0 if total_row is None else int(total_row[0]), items)
+
+    def list_match_runs(
+        self, project_uuid: str, *, limit: int = 100, offset: int = 0
+    ) -> tuple[int, tuple[MatchRunRecord, ...]]:
+        _validate_page(limit, offset)
+        with closing(self._connect()) as connection:
+            total_row = connection.execute(
+                "SELECT COUNT(*) FROM matching_runs WHERE project_uuid = ?",
+                (project_uuid,),
+            ).fetchone()
+            rows = connection.execute(
+                """SELECT run_id FROM matching_runs WHERE project_uuid = ?
+                   ORDER BY created_at DESC, run_id LIMIT ? OFFSET ?""",
+                (project_uuid, limit, offset),
+            ).fetchall()
+            items = tuple(
+                self._read_match_run(connection, str(row["run_id"]), False)
+                for row in rows
+            )
+        return (0 if total_row is None else int(total_row[0]), items)
+
+    def list_classification_runs(
+        self, project_uuid: str, *, limit: int = 100, offset: int = 0
+    ) -> tuple[int, tuple[ClassificationRunRecord, ...]]:
+        _validate_page(limit, offset)
+        with closing(self._connect()) as connection:
+            total_row = connection.execute(
+                "SELECT COUNT(*) FROM classification_runs WHERE project_uuid = ?",
+                (project_uuid,),
+            ).fetchone()
+            rows = connection.execute(
+                """SELECT run_id FROM classification_runs WHERE project_uuid = ?
+                   ORDER BY created_at DESC, run_id LIMIT ? OFFSET ?""",
+                (project_uuid, limit, offset),
+            ).fetchall()
+            items = tuple(
+                self._read_classification_run(connection, str(row["run_id"]), False)
+                for row in rows
+            )
+        return (0 if total_row is None else int(total_row[0]), items)
+
     def _read_match_run(
         self, connection: sqlite3.Connection, run_id: str, reused: bool
     ) -> MatchRunRecord:
@@ -252,6 +315,17 @@ def _cap_alias(value: object) -> CapAlias:
     if not isinstance(value, list) or len(value) != 4:
         raise ClassificationStoreSchemaError("stored cap alias is invalid")
     return CapAlias(str(value[0]), str(value[1]), str(value[2]), str(value[3]))
+
+
+def _validate_page(limit: int, offset: int) -> None:
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+    if (
+        not isinstance(offset, int)
+        or isinstance(offset, bool)
+        or not 0 <= offset <= 1_000_000
+    ):
+        raise ValueError("offset must be between 0 and 1000000")
 
 
 def _read_json(value: str) -> object:

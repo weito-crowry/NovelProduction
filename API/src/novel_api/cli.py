@@ -79,6 +79,13 @@ def _resolve_style_timeout(explicit: float | None) -> float:
     return float(value) if value else 60.0
 
 
+def _resolve_path_roots(env_name: str) -> tuple[Path, ...]:
+    value = os.getenv(env_name)
+    if not value:
+        return ()
+    return tuple(Path(item) for item in value.split(os.pathsep) if item)
+
+
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     settings = ApiSettings(
@@ -102,6 +109,10 @@ def main(argv: list[str] | None = None) -> None:
         ),
         style_model_timeout_seconds=_resolve_style_timeout(
             args.style_model_timeout_seconds
+        ),
+        archive_workspace_roots=_resolve_path_roots("NOVEL_ARCHIVE_WORKSPACE_ROOTS"),
+        archive_source_file_roots=_resolve_path_roots(
+            "NOVEL_ARCHIVE_SOURCE_FILE_ROOTS"
         ),
     )
     app = create_app(settings)

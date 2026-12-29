@@ -16,6 +16,11 @@ ROUTE_ROOT = Path(__file__).resolve().parents[1] / "src" / "novel_api" / "routes
 ROUTES_WITHOUT_PROJECT_CONTEXT = {
     "__init__.py",
     "health.py",
+    "integrated_archive.py",
+    "integrated_archive_classification.py",
+    "integrated_archive_curation.py",
+    "integrated_archive_snapshots.py",
+    "integrated_archive_sources.py",
     "integrated_projects.py",
     "projects.py",
 }

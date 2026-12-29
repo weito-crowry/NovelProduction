@@ -331,6 +331,18 @@ def _http_error_spec(exc: HTTPException) -> _ErrorSpec:
         return _INTEGRATED_PROJECT_REGISTRY_UNAVAILABLE
     if exc.detail == "ARCHIVE_GATEWAY_UNAVAILABLE":
         return _ARCHIVE_GATEWAY_UNAVAILABLE
+    if exc.detail == "VERSION_CONFLICT":
+        return _VERSION_CONFLICT
+    if exc.detail == "ARCHIVE_INITIALIZATION_REQUIRED":
+        return _ErrorSpec(
+            409,
+            "ARCHIVE_INITIALIZATION_REQUIRED",
+            "The Archive workspace requires explicit initialization.",
+        )
+    if exc.detail == "BACKEND_UNAVAILABLE":
+        return _ErrorSpec(
+            503, "BACKEND_UNAVAILABLE", "The Archive backend is unavailable."
+        )
     if exc.status_code in (400, 422):
         return _VALIDATION
     if exc.status_code == 404:

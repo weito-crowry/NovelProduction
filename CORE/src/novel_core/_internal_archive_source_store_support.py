@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 DEFAULT_MAX_BYTES = 32 * 1024 * 1024
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 _SEED_KINDS = frozenset(
     {"aggregator_index", "aggregator_article", "board_index", "thread", "unknown"}
 )
@@ -57,6 +57,7 @@ class InternalArchiveSource:
     archive_workspace_id: str | None
     archive_project_uuid: str | None
     archive_source_id: int | None
+    owner_project_uuid: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +124,7 @@ def _create_schema(
                archive_workspace_id TEXT,
                archive_project_uuid TEXT,
                archive_source_id INTEGER,
+               owner_project_uuid TEXT,
                CHECK (
                    (archive_workspace_id IS NULL AND archive_project_uuid IS NULL
                     AND archive_source_id IS NULL)
@@ -144,7 +146,7 @@ def _create_schema(
            )"""
     )
     _create_source_captures(connection)
-    connection.execute("PRAGMA user_version = 2")
+    connection.execute("PRAGMA user_version = 3")
 
 
 def _create_source_captures(connection: sqlite3.Connection) -> None:
@@ -214,6 +216,34 @@ def _migrate_v1_to_v2(connection: sqlite3.Connection) -> None:
     connection.commit()
 
 
+def _migrate_v2_to_v3(connection: sqlite3.Connection) -> None:
+    version = connection.execute("PRAGMA user_version").fetchone()
+    if version is None or version[0] != 2:
+        return
+    actual_columns = {
+        str(row["name"]) for row in connection.execute("PRAGMA table_info(sources)")
+    }
+    expected_columns = {
+        "source_id",
+        "identity_key",
+        "source_key",
+        "seed_kind",
+        "created_at",
+        "provenance_json",
+        "archive_workspace_id",
+        "archive_project_uuid",
+        "archive_source_id",
+    }
+    if actual_columns != expected_columns:
+        raise InternalArchiveStoreSchemaError(
+            "internal Archive v2 sources are unsupported"
+        )
+    connection.execute("BEGIN EXCLUSIVE")
+    connection.execute("ALTER TABLE sources ADD COLUMN owner_project_uuid TEXT")
+    connection.execute("PRAGMA user_version = 3")
+    connection.commit()
+
+
 def _validate_schema(connection: sqlite3.Connection) -> None:
     version = connection.execute("PRAGMA user_version").fetchone()
     if version is None or version[0] != _SCHEMA_VERSION:
@@ -237,6 +267,7 @@ def _validate_schema(connection: sqlite3.Connection) -> None:
             "archive_workspace_id",
             "archive_project_uuid",
             "archive_source_id",
+            "owner_project_uuid",
         },
         "raw_artifacts": {"sha256", "size_bytes", "relative_path", "created_at"},
         "source_captures": {
@@ -265,12 +296,18 @@ def _validate_schema(connection: sqlite3.Connection) -> None:
 
 
 def _source_identity_key(
-    source_key: str, origin: tuple[str | None, str | None, int | None]
+    source_key: str,
+    origin: tuple[str | None, str | None, int | None],
+    owner_project_uuid: str | None = None,
 ) -> str:
     workspace_id, project_uuid, source_id = origin
     if workspace_id is None or project_uuid is None or source_id is None:
-        return f"local:{source_key}"
-    return f"archive:{workspace_id}:{project_uuid}:{source_id}"
+        identity = f"local:{source_key}"
+    else:
+        identity = f"archive:{workspace_id}:{project_uuid}:{source_id}"
+    if owner_project_uuid is None:
+        return identity
+    return f"owner:{owner_project_uuid}:{identity}"
 
 
 def _validate_archive_origin(
@@ -298,6 +335,7 @@ def _check_source_metadata(
     created_at: str | None,
     provenance_json: str,
     origin: tuple[str | None, str | None, int | None],
+    owner_project_uuid: str | None,
 ) -> None:
     actual_origin = (
         row["archive_workspace_id"],
@@ -310,6 +348,7 @@ def _check_source_metadata(
         or (created_at is not None and row["created_at"] != created_at)
         or row["provenance_json"] != provenance_json
         or actual_origin != origin
+        or row["owner_project_uuid"] != owner_project_uuid
     ):
         raise SourceMetadataConflictError(
             "a stable source identity has different metadata"
@@ -330,6 +369,7 @@ def _source_from_row(row: sqlite3.Row) -> InternalArchiveSource:
         if row["archive_project_uuid"] is None
         else str(row["archive_project_uuid"]),
         None if row["archive_source_id"] is None else int(row["archive_source_id"]),
+        None if row["owner_project_uuid"] is None else str(row["owner_project_uuid"]),
     )
 
 

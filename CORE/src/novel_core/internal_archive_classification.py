@@ -333,6 +333,11 @@ class InternalArchiveClassificationService:
             raise ClassificationInputValidationError(
                 "parse run source belongs to another Archive project"
             )
+        owner_project = source_capture.source.owner_project_uuid
+        if owner_project is not None and owner_project != project_uuid:
+            raise ClassificationInputValidationError(
+                "parse run source belongs to another integrated project"
+            )
         return result
 
 

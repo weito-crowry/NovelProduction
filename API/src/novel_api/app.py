@@ -25,6 +25,7 @@ from novel_api.routes import (
     characters_router,
     health_router,
     information_router,
+    integrated_archive_router,
     integrated_projects_router,
     narrative_router,
     projects_router,
@@ -97,16 +98,23 @@ def create_app(
     app = FastAPI(lifespan=lifespan)
     app.add_middleware(DiagnosticMiddleware, holder=holder)
     app.state.settings = settings
+    selected_archive_roots = settings.archive_workspace_roots
     app.state.integrated_project_archive_gateway = (
         None
-        if archive_workspace_roots is None
-        else create_archive_read_only_gateway(archive_workspace_roots)
+        if archive_workspace_roots is None and not selected_archive_roots
+        else create_archive_read_only_gateway(
+            selected_archive_roots
+            if archive_workspace_roots is None
+            else archive_workspace_roots
+        )
     )
+    app.state.archive_source_file_roots = settings.archive_source_file_roots
     app.state.style_analysis_worker = worker
     install_exception_handlers(app)
     app.include_router(health_router)
     app.include_router(projects_router)
     app.include_router(integrated_projects_router)
+    app.include_router(integrated_archive_router)
     app.include_router(work_router)
     app.include_router(world_router)
     app.include_router(timeline_router)

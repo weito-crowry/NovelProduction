@@ -39,6 +39,10 @@ class CurationStoreSchemaError(InternalArchiveCurationError):
     """The curation database schema is unsupported or inconsistent."""
 
 
+class CurationRecordNotFoundError(InternalArchiveCurationError):
+    """A curation run or immutable snapshot does not exist."""
+
+
 class CurationRevisionConflictError(InternalArchiveCurationError):
     """The expected curation revision is stale."""
 

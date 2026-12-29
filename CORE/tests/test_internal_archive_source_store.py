@@ -139,6 +139,58 @@ def test_same_identity_with_changed_provenance_is_rejected(tmp_path: Path) -> No
     assert _counts(store) == (1, 1, 1)
 
 
+def test_integrated_project_ownership_isolated_inside_one_archive_workspace(
+    tmp_path: Path,
+) -> None:
+    store = _store(tmp_path)
+    first_project = str(uuid4())
+    second_project = str(uuid4())
+    payload = b"same local fixture file content"
+    first = store.store_source_bytes(
+        "local-file:/fixture/source.html",
+        payload,
+        owner_project_uuid=first_project,
+    )
+    second = store.store_source_bytes(
+        "local-file:/fixture/source.html",
+        payload,
+        owner_project_uuid=second_project,
+    )
+
+    assert first.source.source_id != second.source.source_id
+    assert store.list_sources(owner_project_uuid=first_project) == (1, (first.source,))
+    assert store.list_captures(owner_project_uuid=second_project) == (
+        1,
+        (store.get_capture(second.capture.capture_id),),
+    )
+    assert (
+        store.get_source(first.source.source_id, owner_project_uuid=second_project)
+        is None
+    )
+    assert (
+        store.get_capture(first.capture.capture_id, owner_project_uuid=second_project)
+        is None
+    )
+
+
+def test_v2_store_migrates_owner_scope_only_when_opened_for_initialization(
+    tmp_path: Path,
+) -> None:
+    store = _store(tmp_path)
+    with closing(sqlite3.connect(store.database_path)) as connection:
+        connection.execute("ALTER TABLE sources DROP COLUMN owner_project_uuid")
+        connection.execute("PRAGMA user_version = 2")
+
+    reopened = InternalArchiveSourceStore.open(store.root)
+
+    with closing(sqlite3.connect(reopened.database_path)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+        columns = {
+            str(row[1]) for row in connection.execute("PRAGMA table_info(sources)")
+        }
+    assert "owner_project_uuid" in columns
+
+
 def test_corrupted_existing_raw_hash_is_preserved_and_rejected(tmp_path: Path) -> None:
     store = _store(tmp_path)
     payload = b"expected artifact bytes"
@@ -245,7 +297,7 @@ def test_open_rejects_store_with_unsupported_schema_version(tmp_path: Path) -> N
     store = _store(tmp_path)
     with closing(sqlite3.connect(store.database_path)) as connection:
         with connection:
-            connection.execute("PRAGMA user_version = 3")
+            connection.execute("PRAGMA user_version = 4")
 
     with pytest.raises(InternalArchiveStoreSchemaError):
         InternalArchiveSourceStore.open(store.root)

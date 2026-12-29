@@ -11,6 +11,8 @@ from typing import Literal, cast
 
 from novel_core._internal_archive_post_parse_models import (
     ParseResultStatus,
+    PostParseObservationPage,
+    PostParseRunPage,
     PostParseRunRecord,
     PostParseRunResult,
     PostParseStoreNotInitializedError,
@@ -247,6 +249,162 @@ class InternalArchivePostParseStore:
                 else self._read_run(connection, _run_record(row), False)
             )
 
+    def list_runs(
+        self,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        owner_project_uuid: str | None = None,
+    ) -> tuple[int, tuple[PostParseRunRecord, ...]]:
+        _validate_page(limit, offset)
+        owner_where = ""
+        owner_parameters: tuple[object, ...] = ()
+        if owner_project_uuid is not None:
+            owner_where = (
+                " FROM parse_runs AS p "
+                "JOIN source_scope.source_captures AS c "
+                "ON c.capture_id = p.capture_id "
+                "JOIN source_scope.sources AS s ON s.source_id = c.source_id "
+                "WHERE s.owner_project_uuid = ?"
+            )
+            owner_parameters = (owner_project_uuid,)
+        with closing(self._connect()) as connection:
+            if owner_project_uuid is not None:
+                self._attach_source_scope(connection)
+            if owner_project_uuid is None:
+                total_row = connection.execute(
+                    "SELECT COUNT(*) FROM parse_runs"
+                ).fetchone()
+                rows = connection.execute(
+                    "SELECT * FROM parse_runs ORDER BY created_at DESC, run_id "
+                    "LIMIT ? OFFSET ?",
+                    (limit, offset),
+                ).fetchall()
+            else:
+                total_row = connection.execute(
+                    "SELECT COUNT(*)" + owner_where, owner_parameters
+                ).fetchone()
+                rows = connection.execute(
+                    "SELECT p.*"
+                    + owner_where
+                    + " ORDER BY p.created_at DESC, p.run_id LIMIT ? OFFSET ?",
+                    (*owner_parameters, limit, offset),
+                ).fetchall()
+        return (
+            0 if total_row is None else int(total_row[0]),
+            tuple(_run_record(row) for row in rows),
+        )
+
+    def get_run_page(
+        self,
+        run_id: str,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        body_offset: int = 0,
+        body_chars: int = 1000,
+        owner_project_uuid: str | None = None,
+    ) -> PostParseRunPage | None:
+        """Read one bounded post page with at most 1000 characters per body."""
+        _validate_page(limit, offset)
+        if (
+            not isinstance(body_offset, int)
+            or isinstance(body_offset, bool)
+            or body_offset < 0
+        ):
+            raise ValueError("body_offset must be a non-negative integer")
+        if (
+            not isinstance(body_chars, int)
+            or isinstance(body_chars, bool)
+            or not 0 <= body_chars <= 1000
+        ):
+            raise ValueError("body_chars must be between 0 and 1000")
+        with closing(self._connect()) as connection:
+            if owner_project_uuid is not None:
+                self._attach_source_scope(connection)
+            if owner_project_uuid is None:
+                run_row = connection.execute(
+                    "SELECT * FROM parse_runs WHERE run_id = ?", (run_id,)
+                ).fetchone()
+            else:
+                run_row = connection.execute(
+                    """SELECT p.* FROM parse_runs AS p
+                       JOIN source_scope.source_captures AS c
+                         ON c.capture_id = p.capture_id
+                       JOIN source_scope.sources AS s ON s.source_id = c.source_id
+                       WHERE p.run_id = ? AND s.owner_project_uuid = ?""",
+                    (run_id, owner_project_uuid),
+                ).fetchone()
+            if run_row is None:
+                return None
+            record = _run_record(run_row)
+            total_row = connection.execute(
+                "SELECT COUNT(*) FROM parsed_posts WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            rows = connection.execute(
+                "SELECT * FROM parsed_posts WHERE run_id = ? ORDER BY ordinal "
+                "LIMIT ? OFFSET ?",
+                (run_id, limit, offset),
+            ).fetchall()
+            posts: list[PostParseObservationPage] = []
+            for row in rows:
+                ref_rows = connection.execute(
+                    """SELECT * FROM parsed_post_references
+                       WHERE run_id = ? AND post_ordinal = ? ORDER BY ordinal""",
+                    (run_id, row["ordinal"]),
+                ).fetchall()
+                references = tuple(
+                    PostReference(
+                        cast(Literal["quote", "link"], str(ref["kind"])),
+                        str(ref["reference_text"]),
+                        _optional_string(ref["url"]),
+                        _optional_string(ref["target_board_key"]),
+                        _optional_string(ref["target_thread_key"]),
+                        _optional_int(ref["target_number"]),
+                    )
+                    for ref in ref_rows
+                )
+                original_body = _optional_string(row["body"])
+                body = (
+                    None
+                    if original_body is None
+                    else original_body[body_offset : body_offset + body_chars]
+                )
+                next_body_offset = (
+                    None
+                    if original_body is None
+                    or body_offset + body_chars >= len(original_body)
+                    else body_offset + body_chars
+                )
+                observation = PostObservation(
+                    int(row["ordinal"]),
+                    _optional_int(row["original_number"]),
+                    _optional_string(row["number_raw"]),
+                    str(row["header_raw"]),
+                    _optional_string(row["name_raw"]),
+                    _optional_string(row["trip"]),
+                    _optional_string(row["email"]),
+                    _optional_string(row["datetime_raw"]),
+                    _optional_string(row["datetime_iso"]),
+                    _optional_string(row["uid"]),
+                    body,
+                    _optional_string(row["locator"]),
+                    bool(row["deleted"]),
+                    references,
+                    bool(row["body_missing"]),
+                    cast(PostBodyState, str(row["body_state"])),
+                )
+                posts.append(
+                    PostParseObservationPage(observation, body_offset, next_body_offset)
+                )
+        total = 0 if total_row is None else int(total_row[0])
+        next_offset = offset + len(posts) if offset + len(posts) < total else None
+        return PostParseRunPage(record, total, offset, next_offset, tuple(posts))
+
+    def _attach_source_scope(self, connection: sqlite3.Connection) -> None:
+        source_uri = (self.root / "source-store.sqlite3").as_uri() + "?mode=ro"
+        connection.execute("ATTACH DATABASE ? AS source_scope", (source_uri,))
+
     def count_runs(self) -> int:
         with closing(self._connect()) as connection:
             row = connection.execute("SELECT COUNT(*) FROM parse_runs").fetchone()
@@ -415,3 +573,14 @@ class InternalArchivePostParseStore:
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 5000")
         return connection
+
+
+def _validate_page(limit: int, offset: int) -> None:
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+    if (
+        not isinstance(offset, int)
+        or isinstance(offset, bool)
+        or not 0 <= offset <= 1_000_000
+    ):
+        raise ValueError("offset must be between 0 and 1000000")
