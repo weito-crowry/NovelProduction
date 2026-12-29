@@ -233,7 +233,25 @@ def test_integrated_archive_api_fixture_chain_and_project_scope(
             for item in parse_records
             if item["page_kind"] == "aggregator_article"
         )
-        assert _result(client.get(f"{path_a}/parse-runs", params={"limit": 1}))[0] == 2
+        all_parse_runs = _result(
+            client.get(f"{path_a}/parse-runs", params={"limit": 100})
+        )
+        assert all_parse_runs[0] == 2
+        page_one = _result(
+            client.get(f"{path_a}/parse-runs", params={"limit": 1, "offset": 0})
+        )
+        page_two = _result(
+            client.get(f"{path_a}/parse-runs", params={"limit": 1, "offset": 1})
+        )
+        page_after_end = _result(
+            client.get(f"{path_a}/parse-runs", params={"limit": 1, "offset": 2})
+        )
+        assert page_one == [2, all_parse_runs[1][:1]]
+        assert page_two == [2, all_parse_runs[1][1:]]
+        assert page_after_end == [2, []]
+        assert _result(client.get(f"{path_b}/parse-runs")) == [0, []]
+        assert client.get(f"{path_a}/parse-runs/{thread_run}").status_code == 200
+        assert client.get(f"{path_b}/parse-runs/{thread_run}").status_code == 404
 
         project_b_sources = _result(client.get(f"{path_b}/sources"))
         assert project_b_sources == [0, []]

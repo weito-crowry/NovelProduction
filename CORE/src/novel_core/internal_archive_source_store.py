@@ -97,6 +97,7 @@ class InternalArchiveSourceStore(_InternalArchiveSourceStoreReader):
         self.database_path = workspace_root / _DATABASE_NAME
         self.raw_root = workspace_root / "raw"
         self.max_bytes = max_bytes
+        self._read_only = False
 
     @classmethod
     def initialize(
@@ -171,7 +172,24 @@ class InternalArchiveSourceStore(_InternalArchiveSourceStoreReader):
     def open(
         cls, workspace_root: Path, *, max_bytes: int = DEFAULT_MAX_BYTES
     ) -> InternalArchiveSourceStore:
-        """Open an existing store without creating directories or a database."""
+        """Open an existing store and apply supported schema migrations."""
+        return cls._open_existing(workspace_root, max_bytes=max_bytes, read_only=False)
+
+    @classmethod
+    def open_readonly(
+        cls, workspace_root: Path, *, max_bytes: int = DEFAULT_MAX_BYTES
+    ) -> InternalArchiveSourceStore:
+        """Open the current schema for reads without creating or migrating it."""
+        return cls._open_existing(workspace_root, max_bytes=max_bytes, read_only=True)
+
+    @classmethod
+    def _open_existing(
+        cls,
+        workspace_root: Path,
+        *,
+        max_bytes: int,
+        read_only: bool,
+    ) -> InternalArchiveSourceStore:
         _validate_max_bytes(max_bytes)
         try:
             root = Path(workspace_root).expanduser().resolve(strict=True)
@@ -194,10 +212,12 @@ class InternalArchiveSourceStore(_InternalArchiveSourceStoreReader):
                 "the internal Archive store was not initialized"
             )
         store = cls(root, max_bytes=max_bytes)
+        store._read_only = read_only
         try:
             with closing(store._connect()) as connection:
-                _migrate_v1_to_v2(connection)
-                _migrate_v2_to_v3(connection)
+                if not read_only:
+                    _migrate_v1_to_v2(connection)
+                    _migrate_v2_to_v3(connection)
                 _validate_schema(connection)
                 row = connection.execute(
                     "SELECT workspace_id FROM workspace_metadata WHERE singleton = 1"
@@ -475,8 +495,9 @@ class InternalArchiveSourceStore(_InternalArchiveSourceStoreReader):
         return _read_verified_raw(path, sha256, artifact.size_bytes)
 
     def _connect(self) -> sqlite3.Connection:
+        mode = "ro" if self._read_only else "rw"
         connection = sqlite3.connect(
-            f"{self.database_path.as_uri()}?mode=rw", uri=True, timeout=5.0
+            f"{self.database_path.as_uri()}?mode={mode}", uri=True, timeout=5.0
         )
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")

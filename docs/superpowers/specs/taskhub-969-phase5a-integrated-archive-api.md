@@ -30,6 +30,15 @@ their previous optional-scope behavior. Rows without an owner remain available
 to existing unscoped CORE callers and are not returned by project-scoped REST
 routes.
 
+Project-scoped parse-run GETs open C1 `post-parse.sqlite3` and B1
+`source-store.sqlite3` through separate read-only readers. C1 run pages are
+scanned in fixed-size chunks and each distinct capture in a chunk is checked
+through B1's scoped `get_capture`; application code preserves the C1 ordering,
+filtered total, and requested offset without a cross-database SQL join or
+unbounded `IN` query. A missing, foreign, or legacy ownerless capture is
+excluded. GET readers reject unsupported B1 schema versions and never migrate
+them; schema migration remains part of explicit initialization.
+
 Before any mutating Novel-owned operation, the application service opens
 `story.db` read-only and checks `works.slug` against the Registry Novel slug;
 only a matching database is reopened through the existing migration-aware

@@ -43,6 +43,8 @@ from novel_core.internal_archive_parsing.models import (
 )
 from novel_core.internal_archive_source_store import InternalArchiveSourceStore
 
+_RUN_SCOPE_SCAN_CHUNK_SIZE = 100
+
 
 class InternalArchivePostParseStore:
     """Persist successful and partial post parse results in a sibling database."""
@@ -80,7 +82,7 @@ class InternalArchivePostParseStore:
     @classmethod
     def open(cls, workspace_root: Path) -> InternalArchivePostParseStore:
         """Open an initialized parse database without creating one."""
-        source_store = InternalArchiveSourceStore.open(workspace_root)
+        source_store = InternalArchiveSourceStore.open_readonly(workspace_root)
         root = source_store.root
         database_path = root / _DATABASE_NAME
         if not database_path.is_file() or database_path.is_symlink():
@@ -89,7 +91,7 @@ class InternalArchivePostParseStore:
             )
         store = cls(root, source_store.workspace_id)
         try:
-            with closing(store._connect()) as connection:
+            with closing(store._connect_readonly()) as connection:
                 row = connection.execute(
                     "SELECT workspace_id FROM parse_workspace_metadata "
                     "WHERE singleton = 1"
@@ -257,20 +259,8 @@ class InternalArchivePostParseStore:
         owner_project_uuid: str | None = None,
     ) -> tuple[int, tuple[PostParseRunRecord, ...]]:
         _validate_page(limit, offset)
-        owner_where = ""
-        owner_parameters: tuple[object, ...] = ()
-        if owner_project_uuid is not None:
-            owner_where = (
-                " FROM parse_runs AS p "
-                "JOIN source_scope.source_captures AS c "
-                "ON c.capture_id = p.capture_id "
-                "JOIN source_scope.sources AS s ON s.source_id = c.source_id "
-                "WHERE s.owner_project_uuid = ?"
-            )
-            owner_parameters = (owner_project_uuid,)
-        with closing(self._connect()) as connection:
-            if owner_project_uuid is not None:
-                self._attach_source_scope(connection)
+        with closing(self._connect_readonly()) as connection:
+            connection.execute("BEGIN")
             if owner_project_uuid is None:
                 total_row = connection.execute(
                     "SELECT COUNT(*) FROM parse_runs"
@@ -280,20 +270,35 @@ class InternalArchivePostParseStore:
                     "LIMIT ? OFFSET ?",
                     (limit, offset),
                 ).fetchall()
-            else:
-                total_row = connection.execute(
-                    "SELECT COUNT(*)" + owner_where, owner_parameters
-                ).fetchone()
-                rows = connection.execute(
-                    "SELECT p.*"
-                    + owner_where
-                    + " ORDER BY p.created_at DESC, p.run_id LIMIT ? OFFSET ?",
-                    (*owner_parameters, limit, offset),
-                ).fetchall()
-        return (
-            0 if total_row is None else int(total_row[0]),
-            tuple(_run_record(row) for row in rows),
-        )
+                return (
+                    0 if total_row is None else int(total_row[0]),
+                    tuple(_run_record(row) for row in rows),
+                )
+
+            source_store = InternalArchiveSourceStore.open_readonly(self.root)
+            cursor = connection.execute(
+                "SELECT * FROM parse_runs ORDER BY created_at DESC, run_id"
+            )
+            total = 0
+            selected: list[PostParseRunRecord] = []
+            stop = offset + limit
+            while rows := cursor.fetchmany(_RUN_SCOPE_SCAN_CHUNK_SIZE):
+                capture_ids = {int(row["capture_id"]) for row in rows}
+                owned_capture_ids = {
+                    capture_id
+                    for capture_id in capture_ids
+                    if source_store.get_capture(
+                        capture_id, owner_project_uuid=owner_project_uuid
+                    )
+                    is not None
+                }
+                for row in rows:
+                    if int(row["capture_id"]) not in owned_capture_ids:
+                        continue
+                    if offset <= total < stop:
+                        selected.append(_run_record(row))
+                    total += 1
+        return total, tuple(selected)
 
     def get_run_page(
         self,
@@ -319,25 +324,27 @@ class InternalArchivePostParseStore:
             or not 0 <= body_chars <= 1000
         ):
             raise ValueError("body_chars must be between 0 and 1000")
-        with closing(self._connect()) as connection:
-            if owner_project_uuid is not None:
-                self._attach_source_scope(connection)
-            if owner_project_uuid is None:
-                run_row = connection.execute(
-                    "SELECT * FROM parse_runs WHERE run_id = ?", (run_id,)
-                ).fetchone()
-            else:
-                run_row = connection.execute(
-                    """SELECT p.* FROM parse_runs AS p
-                       JOIN source_scope.source_captures AS c
-                         ON c.capture_id = p.capture_id
-                       JOIN source_scope.sources AS s ON s.source_id = c.source_id
-                       WHERE p.run_id = ? AND s.owner_project_uuid = ?""",
-                    (run_id, owner_project_uuid),
-                ).fetchone()
+        source_store = (
+            None
+            if owner_project_uuid is None
+            else InternalArchiveSourceStore.open_readonly(self.root)
+        )
+        with closing(self._connect_readonly()) as connection:
+            connection.execute("BEGIN")
+            run_row = connection.execute(
+                "SELECT * FROM parse_runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
             if run_row is None:
                 return None
             record = _run_record(run_row)
+            if (
+                source_store is not None
+                and source_store.get_capture(
+                    record.capture_id, owner_project_uuid=owner_project_uuid
+                )
+                is None
+            ):
+                return None
             total_row = connection.execute(
                 "SELECT COUNT(*) FROM parsed_posts WHERE run_id = ?", (run_id,)
             ).fetchone()
@@ -400,10 +407,6 @@ class InternalArchivePostParseStore:
         total = 0 if total_row is None else int(total_row[0])
         next_offset = offset + len(posts) if offset + len(posts) < total else None
         return PostParseRunPage(record, total, offset, next_offset, tuple(posts))
-
-    def _attach_source_scope(self, connection: sqlite3.Connection) -> None:
-        source_uri = (self.root / "source-store.sqlite3").as_uri() + "?mode=ro"
-        connection.execute("ATTACH DATABASE ? AS source_scope", (source_uri,))
 
     def count_runs(self) -> int:
         with closing(self._connect()) as connection:
@@ -571,6 +574,15 @@ class InternalArchivePostParseStore:
         )
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA busy_timeout = 5000")
+        return connection
+
+    def _connect_readonly(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(
+            f"{self.database_path.as_uri()}?mode=ro", uri=True, timeout=5.0
+        )
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA query_only = ON")
         connection.execute("PRAGMA busy_timeout = 5000")
         return connection
 
