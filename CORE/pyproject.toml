@@ -30,7 +30,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-novel_core = ["py.typed", "migrations/*.sql"]
+novel_core = ["py.typed", "migrations/*.sql", "phase6_conversion/migrations/*.sql"]
 
 [tool.mypy]
 python_version = "3.14"
