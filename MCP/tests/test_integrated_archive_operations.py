@@ -151,6 +151,123 @@ def test_operation_rejects_missing_scope_query_and_route_path_inputs() -> None:
     _run(exercise())
 
 
+def test_novel_only_create_validates_before_sending_to_the_api() -> None:
+    async def exercise() -> None:
+        requests: list[httpx.Request] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(
+                201,
+                json={
+                    "integrated_project_id": PROJECT_ID,
+                    "novel_slug": "novel-a",
+                },
+            )
+
+        client = ApiClient(
+            McpSettings("http://api.example"),
+            transport=httpx.MockTransport(handler),
+        )
+        invalid_bodies = (
+            None,
+            {},
+            {"novel_slug": "novel-a", "extra": True},
+            {"novel_slug": "novel-a", "archive_root_path": "C:/private"},
+            {
+                "novel_slug": "novel-a",
+                "archive_project_uuid": "00000000-0000-0000-0000-000000000003",
+            },
+            {"novel_slug": 17},
+            {"novel_slug": None},
+            {"novel_slug": ""},
+            {"novel_slug": "   "},
+        )
+        try:
+            for body in invalid_bodies:
+                with pytest.raises(OperationInputError):
+                    await perform_operation(
+                        client,
+                        "integrated_project_create_novel",
+                        body=body,
+                    )
+            assert requests == []
+
+            payload = await perform_operation(
+                client,
+                "integrated_project_create_novel",
+                body={"novel_slug": "novel-a"},
+            )
+        finally:
+            await client.aclose()
+
+        assert payload["novel_slug"] == "novel-a"
+        assert len(requests) == 1
+        assert requests[0].method == "POST"
+        assert requests[0].url.path == "/api/v1/integrated-projects"
+        assert requests[0].read() == b'{"novel_slug":"novel-a"}'
+
+    _run(exercise())
+
+
+def test_mcp_novel_only_create_rejects_archive_fields_and_accepts_slug() -> None:
+    async def exercise() -> None:
+        requests: list[httpx.Request] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(
+                201,
+                json={
+                    "integrated_project_id": PROJECT_ID,
+                    "novel_slug": "novel-a",
+                },
+            )
+
+        server = create_server(
+            McpSettings("http://api.example"),
+            transport=httpx.MockTransport(handler),
+        )
+        invalid_bodies = (
+            {},
+            {"novel_slug": "novel-a", "extra": True},
+            {"novel_slug": "novel-a", "archive_root_path": "C:/private"},
+            {
+                "novel_slug": "novel-a",
+                "archive_project_uuid": "00000000-0000-0000-0000-000000000003",
+            },
+            {"novel_slug": 17},
+            {"novel_slug": None},
+            {"novel_slug": "   "},
+        )
+        try:
+            for body in invalid_bodies:
+                result = _structured(
+                    await server.call_tool(
+                        "integrated_project_create_novel", {"body": body}
+                    )
+                )
+                assert result["ok"] is False
+                assert result["error"]["code"] == "VALIDATION_ERROR"
+            assert requests == []
+
+            result = _structured(
+                await server.call_tool(
+                    "integrated_project_create_novel",
+                    {"body": {"novel_slug": "novel-a"}},
+                )
+            )
+        finally:
+            await server.aclose()
+
+        assert result["ok"] is True
+        assert result["data"]["novel_slug"] == "novel-a"
+        assert len(requests) == 1
+        assert requests[0].method == "POST"
+        assert requests[0].url.path == "/api/v1/integrated-projects"
+        assert requests[0].read() == b'{"novel_slug":"novel-a"}'
+
+
 def test_mcp_propagates_foreign_project_not_found_and_backend_unavailable() -> None:
     async def exercise() -> None:
         async def foreign_handler(_: httpx.Request) -> httpx.Response:

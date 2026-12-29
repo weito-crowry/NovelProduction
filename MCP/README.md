@@ -23,11 +23,13 @@ CORE or access SQLite directly, and it has no direct-DB fallback. No repository
 Integrated Archive tools require `integrated_project_id` on every Archive or
 Registry detail operation. Tool names map to fixed REST routes; callers cannot
 submit arbitrary API paths. Request bodies are JSON objects validated by the
-Phase 5-A strict REST models. Reads preserve REST paging, and MCP returns an
-explicit `RESPONSE_TOO_LARGE` error when the serialized result would exceed its
-60 KiB response budget. It never joins pages automatically. Registry
-operations that require a caller-supplied Archive filesystem root are not
-exposed by the MCP/CLI clients.
+Phase 5-A strict REST models. Novel-only Registry creation additionally
+requires exactly one nonblank `novel_slug` field and rejects Archive path or
+project fields before sending the request. Reads preserve REST paging, and MCP
+returns an explicit `RESPONSE_TOO_LARGE` error when the serialized result
+would exceed its 60 KiB response budget. It never joins pages automatically.
+Registry operations that require a caller-supplied Archive filesystem root
+are not exposed by the MCP/CLI clients.
 
 The `novel-archive` CLI shares the configured API target with MCP through
 `NOVEL_API_URL` and accepts the existing `--api-url` override. It emits JSON,

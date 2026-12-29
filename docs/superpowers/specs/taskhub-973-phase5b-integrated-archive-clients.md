@@ -12,13 +12,16 @@ path. Every Archive operation and Registry detail/mutation requires the
 integrated project UUID. Registry list and Novel-only create do not address an
 existing project.
 
-Request objects are passed without field filtering or coercion. Phase 5-A
-Pydantic request models remain strict (`strict=True`, `extra="forbid"`) and
-return the canonical validation errors. MCP tool schemas require the project
-UUID and any route path/body/query object that the REST operation requires.
-The static route manifest rejects unknown path keys and query keys before
-transport. API CAS, idempotency, partial status, scope rejection, timeout, and
-API error codes pass through the existing MCP/CLI JSON error envelope.
+Request objects are passed without field filtering or coercion except for
+`integrated_project_create_novel`. That Novel-only client operation allows
+exactly `{"novel_slug": <nonblank string>}` and rejects other fields, including
+Archive path or project fields, before transport. All other Phase 5-A Pydantic
+request models remain strict (`strict=True`, `extra="forbid"`) and return the
+canonical validation errors. MCP tool schemas require the project UUID and any
+route path/body/query object that the REST operation requires. The static route
+manifest rejects unknown path keys and query keys before transport. API CAS,
+idempotency, partial status, scope rejection, timeout, and API error codes pass
+through the existing MCP/CLI JSON error envelope.
 
 ## Route, MCP tool, and CLI command correspondence
 
@@ -31,7 +34,7 @@ without one of those fields do not accept it.
 | --- | --- | --- | --- |
 | `integrated_projects_list` | `novel-archive integrated-projects-list` | `GET /api/v1/integrated-projects` | ID=-; path=-; query=-; body=- |
 | `integrated_project_get` | `novel-archive integrated-project-get` | `GET /api/v1/integrated-projects/{integrated_project_id}` | ID=integrated_project_id; path=-; query=-; body=- |
-| `integrated_project_create_novel` | `novel-archive integrated-project-create-novel` | `POST /api/v1/integrated-projects` | ID=-; path=-; query=-; body=`IntegratedProjectCreateRequest` (novel_slug only) |
+| `integrated_project_create_novel` | `novel-archive integrated-project-create-novel` | `POST /api/v1/integrated-projects` | ID=-; path=-; query=-; body=`IntegratedProjectCreateRequest`, client allowlist=`{"novel_slug": <nonblank string>}` |
 | `integrated_project_attach_novel` | `novel-archive integrated-project-attach-novel` | `POST /api/v1/integrated-projects/{integrated_project_id}/attach-novel` | ID=integrated_project_id; path=-; query=-; body=`IntegratedProjectAttachNovelRequest` |
 | `archive_initialize` | `novel-archive archive-initialize` | `POST /api/v1/integrated-projects/{integrated_project_id}/archive/initialize` | ID=integrated_project_id; path=-; query=-; body=- |
 | `archive_sources_list` | `novel-archive archive-sources-list` | `GET /api/v1/integrated-projects/{integrated_project_id}/archive/sources` | ID=integrated_project_id; query=limit, offset |

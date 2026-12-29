@@ -1,7 +1,9 @@
 INTEGRATED_ARCHIVE_TOOL_DESCRIPTIONS = {
     "integrated_projects_list": "List integrated project identities.",
     "integrated_project_get": "Read one identity by its explicit UUID.",
-    "integrated_project_create_novel": "Create or reuse a Novel-only identity.",
+    "integrated_project_create_novel": (
+        "Create or reuse a Novel-only identity using a nonblank novel_slug only."
+    ),
     "integrated_project_attach_novel": "Attach a Novel slug to one identity.",
     "archive_initialize": "Explicitly initialize this project's Archive stores.",
     "archive_sources_list": "List project-owned sources with paging.",

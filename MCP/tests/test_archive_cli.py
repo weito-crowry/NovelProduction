@@ -109,6 +109,64 @@ def test_cli_emits_json_and_forwards_fixed_route_and_json_body(
     assert output["data"]["result"]["status"] == "partial"
 
 
+def test_novel_only_create_cli_rejects_archive_fields_before_request(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    requests: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            201,
+            json={
+                "integrated_project_id": PROJECT_ID,
+                "novel_slug": "novel-a",
+            },
+        )
+
+    monkeypatch.setattr(
+        archive_cli,
+        "ApiClient",
+        lambda settings: ApiClient(settings, transport=httpx.MockTransport(handler)),
+    )
+    invalid_bodies = (
+        {},
+        {"novel_slug": "novel-a", "extra": True},
+        {"novel_slug": "novel-a", "archive_root_path": "C:/private"},
+        {
+            "novel_slug": "novel-a",
+            "archive_project_uuid": "00000000-0000-0000-0000-000000000003",
+        },
+        {"novel_slug": 17},
+        {"novel_slug": None},
+        {"novel_slug": ""},
+        {"novel_slug": "   "},
+    )
+    command = "integrated-project-create-novel"
+    with pytest.raises(SystemExit) as missing_body:
+        archive_cli.build_parser().parse_args([command])
+    assert missing_body.value.code == 2
+
+    for body in invalid_bodies:
+        exit_code = archive_cli.main([command, "--body-json", json.dumps(body)])
+        output = json.loads(capsys.readouterr().out)
+        assert exit_code == 2
+        assert output["ok"] is False
+        assert output["error"]["code"] == "VALIDATION_ERROR"
+    assert requests == []
+
+    exit_code = archive_cli.main([command, "--body-json", '{"novel_slug":"novel-a"}'])
+    output = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert output["ok"] is True
+    assert output["data"]["novel_slug"] == "novel-a"
+    assert len(requests) == 1
+    assert requests[0].method == "POST"
+    assert requests[0].url.path == "/api/v1/integrated-projects"
+    assert requests[0].read() == b'{"novel_slug":"novel-a"}'
+
+
 def test_cli_preserves_api_error_code_and_exit_status() -> None:
     async def exercise() -> None:
         async def handler(_: httpx.Request) -> httpx.Response:

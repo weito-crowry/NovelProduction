@@ -11,6 +11,7 @@ from novel_mcp.api_client import ApiClient, BackendProtocolError
 
 INTEGRATED_PROJECTS_PREFIX = "/api/v1/integrated-projects"
 ARCHIVE_PREFIX = f"{INTEGRATED_PROJECTS_PREFIX}/{{integrated_project_id}}/archive"
+NOVEL_ONLY_CREATE_OPERATION = "integrated_project_create_novel"
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,7 +66,7 @@ _OPERATIONS = (
         "POST",
         INTEGRATED_PROJECTS_PREFIX,
         body_required=True,
-        body_model="IntegratedProjectCreateRequest (novel_slug only)",
+        body_model="IntegratedProjectCreateRequest (client allowlist: novel_slug only)",
     ),
     ApiOperation(
         "integrated_project_attach_novel",
@@ -420,6 +421,12 @@ def _validate_operation_inputs(
         raise OperationInputError("this operation does not accept a body")
     if body is not None and not isinstance(body, dict):
         raise OperationInputError("body must be a JSON object")
+    if operation.name == NOVEL_ONLY_CREATE_OPERATION:
+        if body is None or set(body) != {"novel_slug"}:
+            raise OperationInputError("body must contain only novel_slug")
+        novel_slug = body["novel_slug"]
+        if not isinstance(novel_slug, str) or not novel_slug.strip():
+            raise OperationInputError("novel_slug must be a non-empty string")
     return project_id, supplied_path, supplied_query
 
 
