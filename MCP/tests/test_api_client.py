@@ -134,6 +134,91 @@ def test_request_json_rejects_malformed_json() -> None:
     _run(exercise())
 
 
+def test_request_bytes_forwards_query_and_preserves_raw_response() -> None:
+    async def exercise() -> None:
+        requests: list[httpx.Request] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(
+                200,
+                content=b"raw\x00artifact",
+                headers={"content-type": "application/octet-stream"},
+            )
+
+        client = ApiClient(
+            McpSettings("http://api.example"),
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            assert (
+                await client.request_bytes(
+                    "GET",
+                    "/api/v1/integrated-projects/00000000-0000-0000-0000-000000000001/archive/captures/4/raw",
+                    params={"check": "yes"},
+                )
+                == b"raw\x00artifact"
+            )
+        finally:
+            await client.aclose()
+
+        assert requests[0].url.params["check"] == "yes"
+        assert requests[0].headers["x-novel-trace-id"]
+
+    _run(exercise())
+
+
+def test_request_bytes_preserves_api_error_code() -> None:
+    async def exercise() -> None:
+        async def handler(_: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                404,
+                json={
+                    "error": {
+                        "code": "NOT_FOUND",
+                        "message": "Not found.",
+                        "project_id": None,
+                        "details": {"resource": "capture"},
+                    }
+                },
+            )
+
+        client = ApiClient(
+            McpSettings("http://api.example"),
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            with pytest.raises(RemoteApiError) as raised:
+                await client.request_bytes("GET", "/api/v1/captures/4/raw")
+        finally:
+            await client.aclose()
+
+        assert raised.value.code == "NOT_FOUND"
+        assert raised.value.details == {"resource": "capture"}
+
+    _run(exercise())
+
+
+def test_request_bytes_maps_timeout_to_backend_unavailable() -> None:
+    async def exercise() -> None:
+        async def handler(_: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("secret timeout detail")
+
+        client = ApiClient(
+            McpSettings("http://api.example"),
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            with pytest.raises(BackendUnavailableError) as raised:
+                await client.request_bytes("GET", "/api/v1/captures/4/raw")
+        finally:
+            await client.aclose()
+
+        assert "secret" not in str(raised.value)
+
+    _run(exercise())
+
+
 def test_project_envelope_rejects_mismatched_project_id() -> None:
     payload = {"project_id": "other", "data": {"id": 1}}
 

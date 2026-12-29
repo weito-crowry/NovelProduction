@@ -14,6 +14,10 @@ from mcp.types import ToolAnnotations
 from novel_mcp.api_client import ApiClient
 from novel_mcp.config import McpSettings, resolve_settings
 from novel_mcp.diagnostics import TRACE_ID, event
+from novel_mcp.integrated_archive_tool_descriptions import (
+    INTEGRATED_ARCHIVE_TOOL_DESCRIPTIONS,
+)
+from novel_mcp.integrated_archive_tools import register_integrated_archive_tools
 from novel_mcp.phase1_tools import register_phase1_tools
 from novel_mcp.phase2_tool_descriptions import PHASE2_TOOL_DESCRIPTIONS
 from novel_mcp.phase2_tools import register_phase2_tools
@@ -34,12 +38,14 @@ PHASE1_TOOL_NAMES = frozenset(TOOL_DESCRIPTIONS)
 PHASE2_TOOL_NAMES = frozenset(PHASE2_TOOL_DESCRIPTIONS)
 PHASE3_TOOL_NAMES = frozenset(PHASE3_TOOL_DESCRIPTIONS)
 STYLE_ANALYSIS_TOOL_NAMES = frozenset(STYLE_ANALYSIS_TOOL_DESCRIPTIONS)
+INTEGRATED_ARCHIVE_TOOL_NAMES = frozenset(INTEGRATED_ARCHIVE_TOOL_DESCRIPTIONS)
 ALL_TOOL_NAMES = (
     PROJECT_TOOL_NAMES
     | PHASE1_TOOL_NAMES
     | PHASE2_TOOL_NAMES
     | PHASE3_TOOL_NAMES
     | STYLE_ANALYSIS_TOOL_NAMES
+    | INTEGRATED_ARCHIVE_TOOL_NAMES
 )
 
 
@@ -99,8 +105,11 @@ class NovelMCPServer(MCPServer):
                     "VALIDATION_ERROR",
                     "VERSION_CONFLICT",
                     "DEPENDENCY_CONFLICT",
+                    "ARCHIVE_GATEWAY_UNAVAILABLE",
+                    "ARCHIVE_INITIALIZATION_REQUIRED",
                     "BACKEND_UNAVAILABLE",
                     "INTERNAL_ERROR",
+                    "RESPONSE_TOO_LARGE",
                     "DATABASE_BUSY",
                     "ORDER_CONFLICT",
                 }
@@ -154,6 +163,7 @@ def create_server(
         **PHASE2_TOOL_DESCRIPTIONS,
         **PHASE3_TOOL_DESCRIPTIONS,
         **STYLE_ANALYSIS_TOOL_DESCRIPTIONS,
+        **INTEGRATED_ARCHIVE_TOOL_DESCRIPTIONS,
     }
 
     def register(
@@ -177,6 +187,7 @@ def create_server(
         register_phase2_tools(client, register)
         register_phase3_tools(client, register)
         register_style_analysis_tools(client, register)
+        register_integrated_archive_tools(client, register)
     except Exception:
         asyncio.run(server.aclose())
         raise

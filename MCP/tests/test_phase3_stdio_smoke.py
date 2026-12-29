@@ -31,9 +31,13 @@ async def _run_stdio_smoke(base_url: str) -> str:
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 tools = await session.list_tools()
-                assert len(tools.tools) == 65
+                assert len(tools.tools) == 116
                 by_name = {tool.name: tool for tool in tools.tools}
                 assert "project_id" in by_name["work_get"].input_schema["required"]
+                assert (
+                    "integrated_project_id"
+                    in by_name["archive_source_snapshot_adopt"].input_schema["required"]
+                )
 
                 created = _payload(
                     await session.call_tool(

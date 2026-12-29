@@ -147,6 +147,81 @@ class ApiClient:
             raise _remote_error(response.status_code, payload)
         return payload
 
+    async def request_bytes(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+    ) -> bytes:
+        trace_id = TRACE_ID.get() or str(uuid4())
+        token = TRACE_ID.set(trace_id)
+        inflight_id = self.monitor.begin(kind="http") if self.monitor.enabled else None
+        started = time.monotonic()
+        safe_method = (
+            method.upper()
+            if method.upper() in {"GET", "POST", "PUT", "PATCH", "DELETE"}
+            else "OTHER"
+        )
+        logger = self.logger
+        event(logger, "http_start", trace_id=trace_id, method=safe_method)
+        try:
+            response = await self._client.request(
+                method,
+                path,
+                params=params,
+                headers={"X-Novel-Trace-Id": trace_id},
+            )
+        except asyncio.CancelledError:
+            event(
+                logger,
+                "http_end",
+                trace_id=trace_id,
+                method=safe_method,
+                elapsed_ms=round((time.monotonic() - started) * 1000, 3),
+                result="cancel",
+            )
+            raise
+        except httpx.RequestError as exc:
+            frames = traceback.extract_tb(exc.__traceback__)[-8:]
+            event(
+                logger,
+                "http_end",
+                trace_id=trace_id,
+                method=safe_method,
+                elapsed_ms=round((time.monotonic() - started) * 1000, 3),
+                exception_type=type(exc).__name__,
+                frames=[
+                    {
+                        "file": f.filename.replace("\\", "/").rsplit("/", 1)[-1],
+                        "function": f.name,
+                        "line": f.lineno,
+                    }
+                    for f in frames
+                ],
+            )
+            raise BackendUnavailableError from exc
+        finally:
+            TRACE_ID.reset(token)
+            if inflight_id is not None:
+                self.monitor.finish(inflight_id)
+
+        event(
+            logger,
+            "http_end",
+            trace_id=trace_id,
+            method=safe_method,
+            status=response.status_code,
+            elapsed_ms=round((time.monotonic() - started) * 1000, 3),
+        )
+        if not 200 <= response.status_code < 300:
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise BackendProtocolError from exc
+            raise _remote_error(response.status_code, payload)
+        return response.content
+
     async def aclose(self) -> None:
         try:
             await self._client.aclose()
