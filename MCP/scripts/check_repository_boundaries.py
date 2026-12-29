@@ -4,7 +4,7 @@ import ast
 from collections.abc import Collection
 from pathlib import Path
 
-EXPECTED_MCP_TOOL_COUNT = 65
+EXPECTED_MCP_TOOL_COUNT = 116
 API_FORBIDDEN_IMPORT_ROOTS = frozenset({"mcp", "novel_mcp"})
 CORE_FORBIDDEN_IMPORT_ROOTS = frozenset(
     {"api", "fastapi", "mcp", "novel_api", "novel_mcp"}
@@ -122,6 +122,8 @@ def _check_mcp_project_state(
         "project_get",
         "project_create",
         "project_update",
+        "integrated_projects_list",
+        "integrated_project_create_novel",
     }
     missing = sorted(expected - set(required_project_id_tools))
     if missing:
@@ -158,6 +160,10 @@ def _static_mcp_inventory(
             "style_analysis_tool_descriptions.py",
             "STYLE_ANALYSIS_TOOL_DESCRIPTIONS",
         ),
+        "integrated_archive": (
+            "integrated_archive_tool_descriptions.py",
+            "INTEGRATED_ARCHIVE_TOOL_DESCRIPTIONS",
+        ),
     }
     description_root = mcp_root / "src" / "novel_mcp"
     inventories = {
@@ -170,6 +176,7 @@ def _static_mcp_inventory(
         "phase2": "phase2_tools.py",
         "phase3": "phase3_tools.py",
         "style_analysis": "style_analysis_tools.py",
+        "integrated_archive": "integrated_archive_tools.py",
     }
     for group_name, filename in tool_roots.items():
         tree = ast.parse((description_root / filename).read_text(encoding="utf-8"))
@@ -252,6 +259,7 @@ def main() -> int:
         from novel_mcp.config import McpSettings
         from novel_mcp.mcp_server import (
             ALL_TOOL_NAMES,
+            INTEGRATED_ARCHIVE_TOOL_NAMES,
             PHASE1_TOOL_NAMES,
             PHASE2_TOOL_NAMES,
             PHASE3_TOOL_NAMES,
@@ -274,7 +282,8 @@ def main() -> int:
                 return {
                     tool.name
                     for tool in tools
-                    if "project_id" in tool.input_schema.get("required", [])
+                    if {"project_id", "integrated_project_id"}
+                    & set(tool.input_schema.get("required", []))
                 }
             finally:
                 await server.aclose()
@@ -287,10 +296,13 @@ def main() -> int:
             "phase2": PHASE2_TOOL_NAMES,
             "phase3": PHASE3_TOOL_NAMES,
             "style_analysis": STYLE_ANALYSIS_TOOL_NAMES,
+            "integrated_archive": INTEGRATED_ARCHIVE_TOOL_NAMES,
         }
     expected_required_project_id_tools = set(all_tool_names) - {
         "project_list",
         "project_create",
+        "integrated_projects_list",
+        "integrated_project_create_novel",
     }
     inventory_failures = []
     missing_project_id = sorted(
@@ -306,6 +318,7 @@ def main() -> int:
         "phase2": (group_names["phase2"], 27),
         "phase3": (group_names["phase3"], 5),
         "style_analysis": (group_names["style_analysis"], 6),
+        "integrated_archive": (group_names["integrated_archive"], 51),
     }
     for group_name, (names, expected_count) in expected_group_counts.items():
         if len(names) != expected_count:
@@ -323,7 +336,7 @@ def main() -> int:
         for failure in failures:
             print(failure)
         return 1
-    print("repository boundary checks passed; MCP tool count: 65")
+    print("repository boundary checks passed; MCP tool count: 116")
     return 0
 
 

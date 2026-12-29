@@ -26,9 +26,10 @@ certified product/runtime baseline was
 project-creation path. The canonical structured manuscript architecture is now
 the stable baseline, including `document_json` persistence, the WEBUI Read/Edit
 flow, TipTap explicit-save editing, and Narou export. The v1.0 baseline remains
-documented at 59 MCP tools; Fiction Style Analysis v1.1 SA-I adds a separate
-six-tool `style_analysis` group for an effective total of 65, with the existing
-59 preserved. The API remains `/api/v1`, and `API/` is the sole runtime data-access boundary
+documented at 59 MCP tools; Fiction Style Analysis v1.1 SA-I adds six tools
+and Phase 5-B adds 51 explicit integrated Registry/Archive operations, for 116
+current MCP tools. Existing tool contracts remain available. The API remains
+`/api/v1`, and `API/` is the sole runtime data-access boundary
 for the shared services. See the [Phase E Final Cutover report](docs/superpowers/reports/2026-08-31-phase-e-final-cutover.md)
 for detailed evidence.
 
@@ -51,6 +52,14 @@ The MCP API URL defaults to `http://127.0.0.1:8765` and can be overridden by
 frontend build when started with `--webui-dist`; API routes retain precedence
 over the SPA fallback. The certified stable API/MCP/Tunnel/Connector runtime is
 documented in the [Phase E Final Cutover report](docs/superpowers/reports/2026-08-31-phase-e-final-cutover.md).
+
+Phase 5-B adds the `novel-archive` API client CLI in `MCP/`. It exposes each
+published integrated Registry/Archive operation through a named command and
+fixed REST route, requires an explicit integrated project UUID for scoped
+operations, accepts structured REST request bodies as JSON, and preserves
+paging and API error codes. It does not accept Archive filesystem root paths.
+The [Phase 5-B route and client contract](docs/superpowers/specs/taskhub-973-phase5b-integrated-archive-clients.md)
+records all MCP/CLI/REST mappings and unexposed Registry routes.
 
 The WEBUI development and production-style run commands, trusted-LAN warning,
 and isolated Chromium E2E workflow are documented in

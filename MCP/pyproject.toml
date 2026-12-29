@@ -12,6 +12,9 @@ dependencies = [
     "httpx>=0.28,<1.0",
 ]
 
+[project.scripts]
+novel-archive = "novel_mcp.archive_cli:main"
+
 [dependency-groups]
 dev = [
     "mypy>=1.18.0",
