@@ -284,3 +284,44 @@ def validate_quiescence_evidence(
 
 def quiescence_evidence_sha256(evidence: dict[str, Any]) -> str:
     return hashlib.sha256(canonical_json_bytes(evidence)).hexdigest()
+
+
+def _set_failure_context(
+    context: dict[str, Any],
+    phase_code: str,
+    asset_ordinal: int | None = None,
+    asset_kind: str | None = None,
+) -> None:
+    context.update(
+        phase_code=phase_code, asset_ordinal=asset_ordinal, asset_kind=asset_kind
+    )
+
+
+def _failure_diagnostics(
+    exc: Exception, context: dict[str, Any]
+) -> dict[str, str | int | None]:
+    phase_code = context.get("phase_code")
+    exception_type = type(exc).__name__
+    asset_ordinal = context.get("asset_ordinal")
+    asset_kind = context.get("asset_kind")
+    return {
+        "last_failure_phase_code": phase_code
+        if isinstance(phase_code, str)
+        else "backup_operation",
+        "last_failure_exception_type": (
+            exception_type if exception_type.isidentifier() else "UnknownException"
+        ),
+        "last_failure_errno": _integer_exception_attribute(exc, "errno"),
+        "last_failure_winerror": _integer_exception_attribute(exc, "winerror"),
+        "last_failure_asset_ordinal": (
+            asset_ordinal
+            if isinstance(asset_ordinal, int) and not isinstance(asset_ordinal, bool)
+            else None
+        ),
+        "last_failure_asset_kind": asset_kind if isinstance(asset_kind, str) else None,
+    }
+
+
+def _integer_exception_attribute(exc: Exception, name: str) -> int | None:
+    value = getattr(exc, name, None)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
