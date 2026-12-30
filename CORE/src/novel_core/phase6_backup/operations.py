@@ -30,6 +30,8 @@ from novel_core.phase6_backup.models import (
     BackupError,
     OperationResult,
     SourceRoot,
+    _failure_diagnostics,
+    _set_failure_context,
     atomic_write_json,
     check_capacity,
     dump_redacted_report,
@@ -112,8 +114,12 @@ def backup_set(
         }
         atomic_write_json(work_path / "operation-state.json", state)
 
+    failure_context: dict[str, Any] = {"phase_code": "copy_prepare"}
     try:
-        _copy_plan(work_path, inventory.assets, plan, copied, state, work_path)
+        _copy_plan(
+            work_path, inventory.assets, plan, copied, state, work_path, failure_context
+        )
+        _set_failure_context(failure_context, "backup_finalize")
         _assert_source_set_unchanged(inventory.assets, plan)
         manifest = _build_manifest(
             backup_set_id=selected_id,
@@ -135,7 +141,11 @@ def backup_set(
         state["status"] = "incomplete"
         state["last_error_code"] = _error_code(exc)
         state["updated_at_utc"] = utc_now()
-        atomic_write_json(work_path / "operation-state.json", state)
+        state.update(_failure_diagnostics(exc, failure_context))
+        try:
+            atomic_write_json(work_path / "operation-state.json", state)
+        except Exception:
+            pass
         if isinstance(exc, BackupError):
             raise
         raise BackupError("backup_operation_failed") from exc
@@ -384,13 +394,15 @@ def _copy_plan(
     copied: set[str],
     state: dict[str, Any],
     state_root: Path,
+    failure_context: dict[str, Any],
 ) -> None:
     by_id = {asset.asset_id: asset for asset in assets}
     part_root = state_root / ".parts"
     part_root.mkdir(exist_ok=True)
-    for record in plan:
+    for ordinal, record in enumerate(plan, start=1):
         asset_id = str(record["asset_id"])
         asset = by_id[asset_id]
+        _set_failure_context(failure_context, "asset_copy", ordinal, asset.kind)
         target = ensure_safe_child(work, str(record["backup_relative_path"]))
         target.parent.mkdir(parents=True, exist_ok=True)
         if asset_id in copied and _matches(target, record):
@@ -423,8 +435,10 @@ def _copy_plan(
             part_path.unlink(missing_ok=True)
             raise BackupError("source_changed_during_copy")
         os.replace(part_path, target)
+        _set_failure_context(failure_context, "state_write", ordinal, asset.kind)
         _record_copied(state_root, state, asset_id)
         copied.add(asset_id)
+    _set_failure_context(failure_context, "copy_cleanup")
     if part_root.exists() and not any(part_root.iterdir()):
         part_root.rmdir()
 

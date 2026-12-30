@@ -11,6 +11,7 @@ from _phase6_backup_support import make_evidence, make_fixture
 from novel_core.phase6_backup import (
     BackupError,
     backup_set,
+    cli,
     operations,
     restore_stage,
     verify_backup,
@@ -46,6 +47,18 @@ def test_interrupted_backup_resumes_from_copied_files(
     state = json.loads((work / "operation-state.json").read_text(encoding="utf-8"))
     assert state["status"] == "incomplete"
     assert len(state["copied_asset_ids"]) == 1
+    for key in (
+        "last_failure_phase_code",
+        "last_failure_exception_type",
+        "last_failure_errno",
+        "last_failure_winerror",
+        "last_failure_asset_ordinal",
+        "last_failure_asset_kind",
+    ):
+        state.pop(key, None)
+    (work / "operation-state.json").write_text(
+        json.dumps(state, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+    )
 
     monkeypatch.setattr(operations, "sha256_stream_copy", original_copy)
     resumed = backup_set(
@@ -58,6 +71,143 @@ def test_interrupted_backup_resumes_from_copied_files(
     assert resumed.status == "complete"
     assert not work.exists()
     assert verify_backup(resumed.path)["status"] == "complete"
+
+
+def test_interrupted_backup_records_private_safe_diagnostics_and_redacts_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fixture = make_fixture(tmp_path)
+    selected_id = str(uuid4())
+    destination_root = tmp_path / "backup-sets"
+    expected_asset_kind = operations.inventory_sources(fixture.roots).assets[1].kind
+    private_message = "PRIVATE_EXCEPTION_MESSAGE_SENTINEL"
+    private_path = str(fixture.archive_paths[0])
+    injected = OSError(13, private_message, private_path)
+    original_copy = operations.sha256_stream_copy
+    calls = 0
+
+    def interrupt_on_second_asset(source: Path, destination: Path) -> tuple[int, str]:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise injected
+        return original_copy(source, destination)
+
+    monkeypatch.setattr(operations, "sha256_stream_copy", interrupt_on_second_asset)
+    with pytest.raises(BackupError, match="backup_operation_failed"):
+        backup_set(
+            roots=fixture.roots,
+            destination_root=destination_root,
+            backup_set_id=selected_id,
+            evidence=make_evidence(fixture.roots),
+        )
+
+    work = destination_root / f".{selected_id}.wip"
+    state_text = (work / "operation-state.json").read_text(encoding="utf-8")
+    state = json.loads(state_text)
+    assert state["last_error_code"] == "unexpected_error"
+    diagnostic = {
+        key: state[key]
+        for key in (
+            "last_failure_phase_code",
+            "last_failure_exception_type",
+            "last_failure_errno",
+            "last_failure_winerror",
+            "last_failure_asset_ordinal",
+            "last_failure_asset_kind",
+        )
+    }
+    assert {key for key in state if key.startswith("last_failure_")} == set(diagnostic)
+    assert diagnostic["last_failure_phase_code"] == "asset_copy"
+    assert diagnostic["last_failure_exception_type"] == type(injected).__name__
+    assert diagnostic["last_failure_errno"] == injected.errno
+    assert diagnostic["last_failure_winerror"] == getattr(injected, "winerror", None)
+    assert diagnostic["last_failure_asset_ordinal"] == 2
+    assert diagnostic["last_failure_asset_kind"] == expected_asset_kind
+    for key in ("last_failure_errno", "last_failure_winerror"):
+        value = diagnostic[key]
+        assert value is None or (isinstance(value, int) and not isinstance(value, bool))
+    diagnostic_text = json.dumps(diagnostic)
+    assert private_message not in diagnostic_text
+    assert private_path not in diagnostic_text
+    assert "traceback" not in diagnostic_text.lower()
+    assert selected_id not in diagnostic_text
+
+    def fail_cli(_args: object) -> int:
+        raise BackupError("backup_operation_failed") from injected
+
+    monkeypatch.setattr(cli, "_backup", fail_cli)
+    exit_code = cli.main(
+        [
+            "backup",
+            "--root",
+            f"archive:fixture={fixture.archive_paths[0].parent}",
+            "--destination-root",
+            str(tmp_path / "cli-destination"),
+            "--backup-set-id",
+            selected_id,
+        ]
+    )
+    output = capsys.readouterr()
+    assert exit_code == 2
+    assert json.loads(output.out) == {
+        "report_version": 1,
+        "status": "failed",
+        "error_code": "backup_operation_failed",
+    }
+    assert private_message not in output.out + output.err
+    assert private_path not in output.out + output.err
+    assert "traceback" not in (output.out + output.err).lower()
+
+
+def test_backup_diagnostics_omit_non_integer_os_codes() -> None:
+    class NonIntegerCodeError(RuntimeError):
+        errno = "13"
+        winerror = 13.5
+
+    injected = NonIntegerCodeError("PRIVATE_EXCEPTION_MESSAGE_SENTINEL")
+
+    diagnostic = operations._failure_diagnostics(
+        injected,
+        {"phase_code": "asset_copy", "asset_ordinal": 1, "asset_kind": "raw_artifact"},
+    )
+
+    assert diagnostic["last_failure_errno"] is None
+    assert diagnostic["last_failure_winerror"] is None
+
+
+def test_backup_diagnostic_state_write_failure_preserves_original_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = make_fixture(tmp_path)
+    selected_id = str(uuid4())
+    destination_root = tmp_path / "backup-sets"
+    injected = OSError(5, "PRIVATE_COPY_EXCEPTION_SENTINEL")
+    state_write_failure = OSError("PRIVATE_STATE_WRITE_EXCEPTION_SENTINEL")
+    original_atomic_write = operations.atomic_write_json
+
+    def fail_copy(_source: Path, _destination: Path) -> tuple[int, str]:
+        raise injected
+
+    def fail_diagnostic_write(path: Path, document: dict[str, object]) -> None:
+        if (
+            path.name == "operation-state.json"
+            and document.get("status") == "incomplete"
+        ):
+            raise state_write_failure
+        original_atomic_write(path, document)
+
+    monkeypatch.setattr(operations, "sha256_stream_copy", fail_copy)
+    monkeypatch.setattr(operations, "atomic_write_json", fail_diagnostic_write)
+    with pytest.raises(BackupError, match="backup_operation_failed") as raised:
+        backup_set(
+            roots=fixture.roots,
+            destination_root=destination_root,
+            backup_set_id=selected_id,
+            evidence=make_evidence(fixture.roots),
+        )
+
+    assert raised.value.__cause__ is injected
 
 
 def test_interrupted_backup_rejects_a_damaged_copied_file(
