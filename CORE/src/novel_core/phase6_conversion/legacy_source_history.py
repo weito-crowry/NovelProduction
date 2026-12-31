@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Mapping
@@ -17,16 +18,22 @@ from novel_core._internal_archive_source_store_support import (
 from novel_core.internal_archive_source_store import InternalArchiveSourceStore
 from novel_core.phase6_backup.models import (
     BackupError,
+    atomic_write_json,
+    canonical_json_bytes,
     ensure_no_links,
     ensure_safe_child,
+    is_regular_file,
     load_json,
     path_is_within,
     sha256_file,
 )
 from novel_core.phase6_conversion.models import (
     LEGACY_ONLY_STORE,
+    LEGACY_SOURCE_HISTORY_IMPORT_STATE_FILE,
+    LEGACY_SOURCE_HISTORY_IMPORT_STATE_VERSION,
     PROJECTED_STORE,
     TRANSFORM_VERSION,
+    ArchiveSelection,
     ConversionError,
 )
 from novel_core.phase6_conversion.source import (
@@ -98,6 +105,33 @@ def import_legacy_source_history_stage(
     initial_ledger_hash = sha256_file(ledger_path)[1]
     if sha256_file(copied_ledger_path)[1] != initial_ledger_hash:
         raise ConversionError("history_output_copy_ledger_mismatch")
+    normalized_bindings = _normalize_fetch_source_bindings(
+        selected, fetch_source_bindings
+    )
+    operation_sha256 = hashlib.sha256(
+        canonical_json_bytes(
+            {
+                "request": request,
+                "conversion_ledger_sha256": initial_ledger_hash,
+                "source_scopes": [
+                    [
+                        selection.asset_id,
+                        selection.workspace_id,
+                        selection.project_uuid,
+                        selection.database_sha256,
+                    ]
+                    for selection in selected
+                ],
+                "fetch_source_bindings": normalized_bindings,
+            }
+        )
+    ).hexdigest()
+    _set_import_state(
+        target,
+        operation_sha256=operation_sha256,
+        backup_set_id=str(verified["manifest"]["backup_set_id"]),
+        status="in_progress",
+    )
 
     summaries: list[dict[str, Any]] = []
     with (
@@ -175,12 +209,87 @@ def import_legacy_source_history_stage(
         raise ConversionError("history_source_ledger_changed")
     if sha256_file(copied_ledger_path)[1] != initial_ledger_hash:
         raise ConversionError("history_output_ledger_changed")
+    _set_import_state(
+        target,
+        operation_sha256=operation_sha256,
+        backup_set_id=str(verified["manifest"]["backup_set_id"]),
+        status="complete",
+        archive_count=len(summaries),
+    )
     return {
         "status": "complete",
         "backup_set_id": str(verified["manifest"]["backup_set_id"]),
         "archive_count": len(summaries),
         "archives": summaries,
     }
+
+
+def _normalize_fetch_source_bindings(
+    selected: tuple[ArchiveSelection, ...],
+    fetch_source_bindings: Mapping[str, Mapping[int, int]],
+) -> dict[str, list[list[int]]]:
+    if not isinstance(fetch_source_bindings, Mapping):
+        raise ConversionError("history_fetch_bindings_invalid")
+    normalized: dict[str, list[list[int]]] = {}
+    for selection in selected:
+        asset_bindings = fetch_source_bindings.get(selection.asset_id, {})
+        if not isinstance(asset_bindings, Mapping):
+            raise ConversionError("history_fetch_bindings_invalid")
+        pairs: list[list[int]] = []
+        for fetch_id, seed_id in asset_bindings.items():
+            if (
+                not isinstance(fetch_id, int)
+                or isinstance(fetch_id, bool)
+                or fetch_id < 1
+                or not isinstance(seed_id, int)
+                or isinstance(seed_id, bool)
+                or seed_id < 1
+            ):
+                raise ConversionError("history_fetch_bindings_invalid")
+            pairs.append([fetch_id, seed_id])
+        normalized[selection.asset_id] = sorted(pairs)
+    return normalized
+
+
+def _set_import_state(
+    target: Path,
+    *,
+    operation_sha256: str,
+    backup_set_id: str,
+    status: str,
+    archive_count: int | None = None,
+) -> Path:
+    state_path = ensure_safe_child(target, LEGACY_SOURCE_HISTORY_IMPORT_STATE_FILE)
+    if state_path.exists():
+        if not is_regular_file(state_path):
+            raise ConversionError("history_import_state_invalid")
+        try:
+            state = load_json(state_path)
+        except (BackupError, OSError, RuntimeError, ValueError, TypeError) as error:
+            raise ConversionError("history_import_state_invalid") from error
+        if (
+            state.get("schema_version") != LEGACY_SOURCE_HISTORY_IMPORT_STATE_VERSION
+            or state.get("status") not in {"in_progress", "complete"}
+            or not isinstance(state.get("operation_sha256"), str)
+            or state.get("backup_set_id") != backup_set_id
+        ):
+            raise ConversionError("history_import_state_invalid")
+        if state["operation_sha256"] != operation_sha256:
+            raise ConversionError("history_import_identity_conflict")
+
+    state_document: dict[str, Any] = {
+        "schema_version": LEGACY_SOURCE_HISTORY_IMPORT_STATE_VERSION,
+        "status": status,
+        "operation_sha256": operation_sha256,
+        "backup_set_id": backup_set_id,
+    }
+    if archive_count is not None:
+        state_document["archive_count"] = archive_count
+    try:
+        atomic_write_json(state_path, state_document)
+    except (BackupError, OSError, RuntimeError, ValueError, TypeError) as error:
+        raise ConversionError("history_import_state_write_failed") from error
+    return state_path
 
 
 def _validate_copy_identity(

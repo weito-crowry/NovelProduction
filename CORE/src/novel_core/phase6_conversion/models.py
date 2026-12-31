@@ -11,6 +11,8 @@ TRANSFORM_VERSION = "phase6b2-raw-artifacts-v1"
 PROJECTED_TABLE = "raw_artifacts"
 PROJECTED_STORE = "source-store-v3"
 LEGACY_ONLY_STORE = "legacy-preserved"
+LEGACY_SOURCE_HISTORY_IMPORT_STATE_FILE = "legacy-source-history-import.json"
+LEGACY_SOURCE_HISTORY_IMPORT_STATE_VERSION = 1
 
 
 class ConversionError(RuntimeError):

@@ -248,6 +248,7 @@ def test_legacy_source_history_import_uses_b2_ledger_and_independent_copy(
     assert all(item["imported_fetch_count"] == 3 for item in first["archives"])
     assert all(item["projected_capture_count"] == 1 for item in first["archives"])
     assert all(item["shared_capture_count"] == 1 for item in first["archives"])
+    assert verify_conversion_stage(output_copy)["status"] == "complete"
 
     repeated = import_legacy_source_history_stage(
         source_stage=stage,
