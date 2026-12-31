@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import stat
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_phase6_conversion import (
@@ -13,6 +15,7 @@ from test_phase6_conversion import (
 from novel_core.internal_archive_source_store import InternalArchiveSourceStore
 from novel_core.phase6_conversion import apply_conversion
 from novel_core.phase6_conversion import legacy_source_history_cli as cli
+from novel_core.phase6_conversion import legacy_source_history_progress as progress
 from novel_core.phase6_conversion import legacy_source_history_runner as runner
 
 
@@ -78,6 +81,9 @@ def test_copy_failure_is_marked_incomplete_and_same_identity_resumes(
     source_before = _tree_hashes(source_stage)
     conversion_before = _tree_hashes(conversion_stage)
     copy_path = tmp_path / "independent-copy"
+    log_path = tmp_path / "operator.jsonl"
+    original_log_line = '{"event":"previous_run"}\n'
+    log_path.write_text(original_log_line, encoding="utf-8")
     original_copy_file = runner._copy_file
     calls = 0
 
@@ -98,6 +104,7 @@ def test_copy_failure_is_marked_incomplete_and_same_identity_resumes(
             source_stage=source_stage,
             conversion_stage=conversion_stage,
             copy_path=copy_path,
+            log_path=log_path,
         )
     assert failure.value.code == "copy_failed"
     state = json.loads(runner.copy_state_path(copy_path).read_text(encoding="utf-8"))
@@ -106,17 +113,33 @@ def test_copy_failure_is_marked_incomplete_and_same_identity_resumes(
     assert runner.partial_copy_path(copy_path).is_dir()
     assert source_before == _tree_hashes(source_stage)
     assert conversion_before == _tree_hashes(conversion_stage)
+    assert log_path.read_text(encoding="utf-8").startswith(original_log_line)
 
     monkeypatch.setattr(runner, "_copy_file", original_copy_file)
     resumed = runner.run_legacy_source_history_stage(
         source_stage=source_stage,
         conversion_stage=conversion_stage,
         copy_path=copy_path,
+        log_path=log_path,
     )
     assert resumed["status"] == "complete"
     assert resumed["copy_status"] == "complete"
     assert source_before == _tree_hashes(source_stage)
     assert conversion_before == _tree_hashes(conversion_stage)
+    records = [
+        json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()
+    ]
+    run_starts = [record for record in records if record["event"] == "run_started"]
+    run_ids = [record["run_id"] for record in run_starts]
+    assert records[0] == {"event": "previous_run"}
+    assert len(run_ids) == 2
+    assert len(set(run_ids)) == 2
+    assert {
+        record["event"] for record in records if record.get("run_id") == run_ids[0]
+    } >= {"run_started", "run_failed"}
+    assert {
+        record["event"] for record in records if record.get("run_id") == run_ids[1]
+    } >= {"run_started", "run_complete"}
 
 
 def test_incomplete_copy_rejects_a_different_import_identity(
@@ -175,6 +198,7 @@ def test_import_failure_resumes_same_identity_without_recopying(
     source_before = _tree_hashes(source_stage)
     conversion_before = _tree_hashes(conversion_stage)
     copy_path = tmp_path / "independent-copy"
+    log_path = tmp_path / "operator.jsonl"
     import_method = InternalArchiveSourceStore.import_legacy_source_history
     calls = 0
 
@@ -195,6 +219,7 @@ def test_import_failure_resumes_same_identity_without_recopying(
             source_stage=source_stage,
             conversion_stage=conversion_stage,
             copy_path=copy_path,
+            log_path=log_path,
         )
     assert failure.value.phase == "import"
     import_state = copy_path / "legacy-source-history-import.json"
@@ -216,10 +241,82 @@ def test_import_failure_resumes_same_identity_without_recopying(
         source_stage=source_stage,
         conversion_stage=conversion_stage,
         copy_path=copy_path,
+        log_path=log_path,
     )
     assert resumed["status"] == "complete"
     assert source_before == _tree_hashes(source_stage)
     assert conversion_before == _tree_hashes(conversion_stage)
+    records = [
+        json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()
+    ]
+    run_starts = [record for record in records if record["event"] == "run_started"]
+    run_ids = [record["run_id"] for record in run_starts]
+    assert len(run_ids) == 2
+    assert len(set(run_ids)) == 2
+    assert any(
+        record["event"] == "run_failed"
+        and record["phase"] == "import"
+        and record["run_id"] == run_ids[0]
+        for record in records
+    )
+    assert any(
+        record["event"] == "run_complete" and record["run_id"] == run_ids[1]
+        for record in records
+    )
+
+
+def test_log_path_appends_regular_files_and_rejects_invalid_types(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    regular_log = tmp_path / "regular.jsonl"
+    original = '{"event":"prior"}\n'
+    regular_log.write_text(original, encoding="utf-8")
+    reporter = progress.LegacyHistoryReporter(
+        regular_log,
+        started=time.monotonic(),
+        heartbeat_seconds=30,
+        total_files=0,
+        total_bytes=0,
+        total_archives=0,
+        progress_callback=None,
+    )
+    reporter.start()
+    reporter.finish("run_complete")
+    reporter.close()
+    lines = regular_log.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == '{"event":"prior"}'
+    assert json.loads(lines[1])["event"] == "run_started"
+    assert json.loads(lines[2])["event"] == "run_complete"
+
+    directory = tmp_path / "directory.jsonl"
+    directory.mkdir()
+    with pytest.raises(OSError):
+        progress._open_jsonl_append(directory)
+
+    symlink = tmp_path / "symlink.jsonl"
+    special = tmp_path / "special.jsonl"
+    original_lstat = Path.lstat
+    invalid_modes = {symlink: stat.S_IFLNK, special: stat.S_IFIFO}
+
+    def lstat_with_special_file(path: Path):
+        if path in invalid_modes:
+            return SimpleNamespace(st_mode=invalid_modes[path])
+        return original_lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", lstat_with_special_file)
+    with pytest.raises(OSError):
+        progress._open_jsonl_append(symlink)
+    with pytest.raises(OSError):
+        progress._open_jsonl_append(special)
+    with pytest.raises(runner.LegacyHistoryRunError) as failure:
+        runner._log_destination(
+            symlink,
+            tmp_path / "source",
+            tmp_path / "conversion",
+            tmp_path / "copy",
+        )
+    assert failure.value.code == "log_path_unavailable"
 
 
 def test_runner_refuses_existing_unowned_destination_without_overwriting(

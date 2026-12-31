@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 ProgressCallback = Callable[[str, int, int], None]
 
@@ -32,17 +35,18 @@ class LegacyHistoryReporter:
         self.total_bytes = total_bytes
         self.total_archives = total_archives
         self.progress_callback = progress_callback
+        self.run_id = uuid.uuid4().hex
         self.phase = "preflight"
         self.files = 0
         self.bytes = 0
         self.archives = 0
-        self.stream: Any = None
+        self.stream: TextIO | None = None
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._heartbeat, daemon=True)
 
     def start(self) -> None:
-        self.stream = self.log_path.open("x", encoding="utf-8", newline="\n")
+        self.stream = _open_jsonl_append(self.log_path)
         self._write("run_started")
         self.thread.start()
 
@@ -89,6 +93,7 @@ class LegacyHistoryReporter:
     def _write(self, event: str, **details: Any) -> None:
         record = {
             "event": event,
+            "run_id": self.run_id,
             "phase": self.phase,
             "elapsed_seconds": round(time.monotonic() - self.started, 3),
             "files_completed": self.files,
@@ -100,7 +105,42 @@ class LegacyHistoryReporter:
             **{key: value for key, value in details.items() if value is not None},
         }
         with self.lock:
+            if self.stream is None:
+                raise RuntimeError("log stream is not open")
             self.stream.write(
                 json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n"
             )
             self.stream.flush()
+
+
+def _open_jsonl_append(path: Path) -> TextIO:
+    try:
+        before = path.lstat()
+    except FileNotFoundError:
+        before = None
+
+    if before is None:
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL
+    else:
+        if not stat.S_ISREG(before.st_mode):
+            raise OSError("log path must be a regular file")
+        flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+
+    descriptor = os.open(path, flags, 0o666)
+    try:
+        opened = os.fstat(descriptor)
+        current = path.lstat()
+        if (
+            not stat.S_ISREG(opened.st_mode)
+            or not stat.S_ISREG(current.st_mode)
+            or not os.path.samestat(opened, current)
+            or (before is not None and not os.path.samestat(before, opened))
+        ):
+            raise OSError("log path changed or is not a regular file")
+        return os.fdopen(descriptor, "a", encoding="utf-8", newline="\n")
+    except BaseException:
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+        raise

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import stat
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -508,9 +509,22 @@ def _validate_paths(source: Path, conversion: Path, destination: Path) -> None:
 def _log_destination(
     path: Path, source: Path, conversion: Path, destination: Path
 ) -> Path:
-    resolved = path.resolve(strict=False)
-    if resolved.exists() or not resolved.parent.is_dir():
+    if not path.name:
         raise LegacyHistoryRunError("log_path_unavailable", phase="preflight")
+    try:
+        resolved = path.parent.resolve(strict=True) / path.name
+        if not resolved.parent.is_dir():
+            raise LegacyHistoryRunError("log_path_unavailable", phase="preflight")
+        try:
+            mode = resolved.lstat().st_mode
+        except FileNotFoundError:
+            mode = None
+        if mode is not None and not stat.S_ISREG(mode):
+            raise LegacyHistoryRunError("log_path_unavailable", phase="preflight")
+    except OSError as error:
+        raise LegacyHistoryRunError(
+            "log_path_unavailable", phase="preflight"
+        ) from error
     for protected in (
         source,
         conversion,
