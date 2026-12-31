@@ -610,6 +610,60 @@ def test_read_only_get_does_not_upgrade_existing_internal_store(
         assert database.read_bytes() == before
 
 
+def test_v3_internal_source_store_is_migrated_when_writable_store_opens(
+    tmp_path: Path,
+    data_root: Path,
+    project_factory,
+) -> None:
+    project_factory("novel-v3-source-store")
+    allowed_root = tmp_path / "archive-allowed"
+    allowed_root.mkdir()
+    archive_id = str(uuid4())
+    workspace = _archive_workspace(allowed_root / "workspace", (archive_id,))
+    registry = IntegratedProjectRegistry(data_root)
+    registry.initialize()
+    app = create_app(
+        ApiSettings(data_root=data_root, archive_workspace_roots=(allowed_root,))
+    )
+
+    with TestClient(app) as client:
+        project_id = _project_id(client, "novel-v3-source-store", workspace, archive_id)
+        initialized = client.post(f"{_archive_path(project_id)}/initialize")
+        assert initialized.status_code == 200, initialized.text
+        workspace_id = registry.get(project_id).archive_workspace_id
+        assert workspace_id is not None
+        database = (
+            internal_archive_workspace_path(data_root, workspace_id)
+            / "source-store.sqlite3"
+        )
+        with closing(sqlite3.connect(database)) as connection:
+            trigger_names = tuple(
+                str(row[0])
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'trigger'"
+                )
+            )
+            for trigger_name in trigger_names:
+                connection.execute(f'DROP TRIGGER "{trigger_name}"')
+            connection.execute("DROP TABLE legacy_fetch_records")
+            connection.execute("DROP TABLE legacy_source_seeds")
+            connection.execute("DROP TABLE legacy_source_history_batches")
+            connection.execute("PRAGMA user_version = 3")
+
+        response = client.get(f"{_archive_path(project_id)}/sources")
+
+        assert response.status_code == 200, response.text
+        with closing(sqlite3.connect(database)) as connection:
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+            table_names = {
+                str(row[0])
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            }
+        assert "legacy_source_history_batches" in table_names
+
+
 def test_story_database_slug_mismatch_is_rejected_without_read_migration(
     tmp_path: Path,
     data_root: Path,

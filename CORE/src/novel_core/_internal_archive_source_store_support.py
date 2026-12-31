@@ -8,8 +8,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
+from novel_core._internal_archive_source_history_schema import (
+    create_legacy_source_history_schema,
+    legacy_source_history_schema_is_valid,
+)
+
 DEFAULT_MAX_BYTES = 32 * 1024 * 1024
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 _SEED_KINDS = frozenset(
     {"aggregator_index", "aggregator_article", "board_index", "thread", "unknown"}
 )
@@ -33,6 +38,10 @@ class InternalArchiveStoreSchemaError(InternalArchiveStoreError):
 
 class SourceMetadataConflictError(InternalArchiveStoreError):
     """Raised when a stable source identity is reused with different metadata."""
+
+
+class LegacySourceHistoryConflictError(SourceMetadataConflictError):
+    """Raised when an immutable legacy row identity changes its content or binding."""
 
 
 class RawArtifactIntegrityError(InternalArchiveStoreError):
@@ -96,6 +105,84 @@ class SourceCaptureRecord:
     capture: SourceCapture
 
 
+@dataclass(frozen=True, slots=True)
+class LegacySourceSeedInput:
+    id: int
+    project_id: str
+    url: str
+    kind: str
+    created_at: str
+    source_row_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class LegacyFetchRecordInput:
+    id: int
+    project_id: str
+    source_kind: str
+    requested_url: str | None
+    final_url: str | None
+    import_name: str | None
+    started_at: str
+    finished_at: str
+    http_status: int | None
+    content_type: str | None
+    charset_hint: str | None
+    artifact_sha256: str | None
+    status: str
+    error_kind: str | None
+    error_message: str | None
+    source_row_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class LegacySourceSeedRecord:
+    archive_workspace_id: str
+    backup_set_id: str
+    source_row_sha256: str
+    id: int
+    project_id: str
+    url: str
+    kind: str
+    created_at: str
+    source_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class LegacyFetchRecord:
+    archive_workspace_id: str
+    backup_set_id: str
+    source_row_sha256: str
+    id: int
+    project_id: str
+    source_kind: str
+    requested_url: str | None
+    final_url: str | None
+    import_name: str | None
+    started_at: str
+    finished_at: str
+    http_status: int | None
+    content_type: str | None
+    charset_hint: str | None
+    artifact_sha256: str | None
+    status: str
+    error_kind: str | None
+    error_message: str | None
+    source_id: str | None
+    capture_id: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class LegacySourceHistoryImportResult:
+    backup_set_id: str
+    imported_seed_count: int
+    reused_seed_count: int
+    imported_fetch_count: int
+    reused_fetch_count: int
+    projected_capture_count: int
+    shared_capture_count: int
+
+
 def _create_schema(
     connection: sqlite3.Connection, workspace_id: str, created_at: str
 ) -> None:
@@ -146,7 +233,8 @@ def _create_schema(
            )"""
     )
     _create_source_captures(connection)
-    connection.execute("PRAGMA user_version = 3")
+    create_legacy_source_history_schema(connection)
+    connection.execute("PRAGMA user_version = 4")
 
 
 def _create_source_captures(connection: sqlite3.Connection) -> None:
@@ -177,6 +265,16 @@ def _create_source_captures(connection: sqlite3.Connection) -> None:
                UNIQUE (source_id, artifact_sha256)
            )"""
     )
+
+
+def _migrate_v3_to_v4(connection: sqlite3.Connection) -> None:
+    version = connection.execute("PRAGMA user_version").fetchone()
+    if version is None or version[0] != 3:
+        return
+    connection.execute("BEGIN EXCLUSIVE")
+    create_legacy_source_history_schema(connection)
+    connection.execute("PRAGMA user_version = 4")
+    connection.commit()
 
 
 def _migrate_v1_to_v2(connection: sqlite3.Connection) -> None:
@@ -248,7 +346,15 @@ def _validate_schema(connection: sqlite3.Connection) -> None:
     version = connection.execute("PRAGMA user_version").fetchone()
     if version is None or version[0] != _SCHEMA_VERSION:
         raise InternalArchiveStoreSchemaError("internal Archive schema is unsupported")
-    expected = {"workspace_metadata", "sources", "raw_artifacts", "source_captures"}
+    expected = {
+        "workspace_metadata",
+        "sources",
+        "raw_artifacts",
+        "source_captures",
+        "legacy_source_history_batches",
+        "legacy_source_seeds",
+        "legacy_fetch_records",
+    }
     rows = connection.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' "
         "AND name NOT LIKE 'sqlite_%'"
@@ -293,6 +399,10 @@ def _validate_schema(connection: sqlite3.Connection) -> None:
             raise InternalArchiveStoreSchemaError(
                 f"internal Archive table {table} is unsupported"
             )
+    if not legacy_source_history_schema_is_valid(connection):
+        raise InternalArchiveStoreSchemaError(
+            "internal legacy source history is not immutable"
+        )
 
 
 def _source_identity_key(

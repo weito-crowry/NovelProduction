@@ -25,6 +25,8 @@ from novel_core.phase6_backup.models import (
 )
 from novel_core.phase6_conversion.models import (
     LEDGER_SCHEMA_VERSION,
+    LEGACY_SOURCE_HISTORY_IMPORT_STATE_FILE,
+    LEGACY_SOURCE_HISTORY_IMPORT_STATE_VERSION,
     PROJECTED_STORE,
     TRANSFORM_VERSION,
     ArchiveSelection,
@@ -298,6 +300,25 @@ def _verify_output_tree(
         "conversion-report.json",
     }
     expected_directories = {"internal", "internal/workspaces"}
+    import_state_path = ensure_safe_child(
+        stage, LEGACY_SOURCE_HISTORY_IMPORT_STATE_FILE
+    )
+    if import_state_path.exists():
+        if not is_regular_file(import_state_path):
+            raise ConversionError("conversion_stage_file_unsafe")
+        import_state = load_json(import_state_path)
+        if (
+            import_state.get("schema_version")
+            != LEGACY_SOURCE_HISTORY_IMPORT_STATE_VERSION
+            or import_state.get("status") != "complete"
+            or import_state.get("backup_set_id") != request.get("backup_set_id")
+            or import_state.get("archive_count")
+            != len(request.get("archive_selections", []))
+            or not isinstance(import_state.get("operation_sha256"), str)
+            or _SHA256.fullmatch(str(import_state["operation_sha256"])) is None
+        ):
+            raise ConversionError("history_import_incomplete")
+        expected_files.add(LEGACY_SOURCE_HISTORY_IMPORT_STATE_FILE)
     workspace_ids: set[str] = set()
     for selection in request.get("archive_selections", []):
         if not isinstance(selection, dict):

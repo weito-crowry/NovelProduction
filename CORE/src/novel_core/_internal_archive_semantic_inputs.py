@@ -72,7 +72,7 @@ class SemanticTaskInputReader:
             raise SemanticStoreOwnershipError(
                 "B1, C1, and C2-A stores must share an internal workspace"
             )
-        cls._require_version(source_path, 3, "B1 source")
+        cls._require_version(source_path, (3, 4), "B1 source")
         cls._require_version(parse_path, 1, "C1 parse")
         cls._require_version(classification_path, 1, "C2-A classification")
         return cls(
@@ -109,10 +109,13 @@ class SemanticTaskInputReader:
         return str(row["workspace_id"])
 
     @classmethod
-    def _require_version(cls, path: Path, version: int, label: str) -> None:
+    def _require_version(
+        cls, path: Path, version: int | tuple[int, ...], label: str
+    ) -> None:
         with closing(cls._connect(path)) as connection:
             row = connection.execute("PRAGMA user_version").fetchone()
-        if row is None or int(row[0]) != version:
+        supported = (version,) if isinstance(version, int) else version
+        if row is None or int(row[0]) not in supported:
             raise SemanticStoreSchemaError(f"{label} schema version is unsupported")
 
     def build_subject_input(

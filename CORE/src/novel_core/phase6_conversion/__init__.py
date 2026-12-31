@@ -1,5 +1,8 @@
 """Stage-only legacy Archive projection and lineage ledger."""
 
+from novel_core.phase6_conversion.legacy_source_history import (
+    import_legacy_source_history_stage,
+)
 from novel_core.phase6_conversion.models import ConversionError
 from novel_core.phase6_conversion.operations import (
     apply_conversion,
@@ -14,6 +17,7 @@ __all__ = [
     "ConversionError",
     "apply_conversion",
     "dry_run_conversion",
+    "import_legacy_source_history_stage",
     "resume_conversion",
     "verify_backup_stage",
     "verify_conversion_stage",

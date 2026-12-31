@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import shutil
 import sqlite3
 from contextlib import closing, redirect_stdout
 from pathlib import Path
@@ -12,12 +13,14 @@ import pytest
 from _phase6_backup_support import make_evidence, make_fixture, snapshot_hashes
 
 import novel_core.phase6_conversion.operations as conversion_operations
+from novel_core.internal_archive_source_store import InternalArchiveSourceStore
 from novel_core.phase6_backup import backup_set, restore_stage
 from novel_core.phase6_backup.models import BackupError, SourceRoot
 from novel_core.phase6_conversion import (
     ConversionError,
     apply_conversion,
     dry_run_conversion,
+    import_legacy_source_history_stage,
     resume_conversion,
     verify_backup_stage,
     verify_conversion_stage,
@@ -102,6 +105,227 @@ def _tree_hashes(root: Path) -> dict[str, str]:
         for path in sorted(root.rglob("*"))
         if path.is_file()
     }
+
+
+def _legacy_source_history_stage(
+    root: Path,
+) -> tuple[Path, dict[str, str], tuple[Path, ...]]:
+    fixture = make_fixture(root)
+    for index, path in enumerate(fixture.archive_paths):
+        with closing(sqlite3.connect(path)) as connection:
+            connection.execute(
+                "ALTER TABLE raw_artifacts ADD COLUMN created_at TEXT "
+                "NOT NULL DEFAULT '2026-12-01T00:00:00Z'"
+            )
+            connection.executescript(
+                "CREATE TABLE source_seeds("
+                "id INTEGER PRIMARY KEY, project_id TEXT NOT NULL, "
+                "url TEXT NOT NULL, kind TEXT NOT NULL, created_at TEXT NOT NULL, "
+                "UNIQUE(project_id, url));"
+                "CREATE TABLE fetch_records("
+                "id INTEGER PRIMARY KEY, project_id TEXT NOT NULL, "
+                "source_kind TEXT NOT NULL, requested_url TEXT, final_url TEXT, "
+                "import_name TEXT, started_at TEXT NOT NULL, "
+                "finished_at TEXT NOT NULL, http_status INTEGER, content_type TEXT, "
+                "charset_hint TEXT, artifact_sha256 TEXT REFERENCES raw_artifacts, "
+                "status TEXT NOT NULL CHECK(status IN ('succeeded','failed')), "
+                "error_kind TEXT, error_message TEXT);"
+            )
+            project_id = fixture.archive_ids[index]
+            digest = hashlib.sha256(
+                f"fixture archive artifact {index}".encode()
+            ).hexdigest()
+            connection.execute(
+                "INSERT INTO source_seeds VALUES (1, ?, ?, 'board_index', ?)",
+                (
+                    project_id,
+                    f"https://legacy.invalid/board/{index}?q=1#preserved",
+                    "2026-12-01T00:00:00Z",
+                ),
+            )
+            connection.executemany(
+                """INSERT INTO fetch_records VALUES (
+                       ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                   )""",
+                (
+                    (
+                        1,
+                        project_id,
+                        "local_file",
+                        f"C:/old/path/source-{index}.html",
+                        f"C:/old/path/source-{index}.html",
+                        f"source-{index}.html",
+                        "2026-12-01T00:00:01Z",
+                        "2026-12-01T00:00:02Z",
+                        None,
+                        None,
+                        "legacy-charset",
+                        digest,
+                        "succeeded",
+                        None,
+                        None,
+                    ),
+                    (
+                        2,
+                        project_id,
+                        "http",
+                        f"https://legacy.invalid/alias/{index}",
+                        f"https://legacy.invalid/final/{index}",
+                        None,
+                        "2026-12-02T00:00:01Z",
+                        "2026-12-02T00:00:02Z",
+                        200,
+                        "text/html",
+                        "utf-8",
+                        digest,
+                        "succeeded",
+                        None,
+                        None,
+                    ),
+                    (
+                        3,
+                        project_id,
+                        "http",
+                        f"https://legacy.invalid/no-seed/{index}",
+                        None,
+                        None,
+                        "2026-12-03T00:00:01Z",
+                        "2026-12-03T00:00:02Z",
+                        None,
+                        None,
+                        None,
+                        None,
+                        "failed",
+                        "transport",
+                        "synthetic failure",
+                    ),
+                ),
+            )
+            connection.commit()
+
+    backup = backup_set(
+        roots=fixture.roots,
+        destination_root=root / "backup-sets",
+        backup_set_id=str(uuid4()),
+        evidence=make_evidence(fixture.roots),
+    )
+    assert backup.status == "complete"
+    stage = root / "b1-stages" / "legacy-source-history"
+    restored = restore_stage(backup_path=backup.path, stage_path=stage)
+    assert restored.status == "complete"
+    manifest = json.loads((stage / "backup-manifest.json").read_text(encoding="utf-8"))
+    selections = {
+        str(item["asset_id"]): str(uuid4())
+        for item in manifest["databases"]
+        if item["source_root_role"] == "archive"
+    }
+    return stage, selections, fixture.archive_paths
+
+
+def test_legacy_source_history_import_uses_b2_ledger_and_independent_copy(
+    tmp_path: Path,
+) -> None:
+    stage, selections, watched = _legacy_source_history_stage(tmp_path)
+    source_watched_before = snapshot_hashes(watched)
+    output = tmp_path / "b2"
+    apply_conversion(source_stage=stage, output_stage=output, selections=selections)
+    output_before = _tree_hashes(output)
+    stage_before = _tree_hashes(stage)
+    output_copy = tmp_path / "copy"
+    shutil.copytree(output, output_copy)
+    asset_bindings = {asset_id: {1: 1, 2: 1} for asset_id in selections}
+
+    first = import_legacy_source_history_stage(
+        source_stage=stage,
+        conversion_stage=output,
+        output_stage_copy=output_copy,
+        selections=selections,
+        fetch_source_bindings=asset_bindings,
+    )
+    assert first["status"] == "complete"
+    assert first["archive_count"] == 2
+    assert all(item["imported_seed_count"] == 1 for item in first["archives"])
+    assert all(item["imported_fetch_count"] == 3 for item in first["archives"])
+    assert all(item["projected_capture_count"] == 1 for item in first["archives"])
+    assert all(item["shared_capture_count"] == 1 for item in first["archives"])
+    assert verify_conversion_stage(output_copy)["status"] == "complete"
+
+    repeated = import_legacy_source_history_stage(
+        source_stage=stage,
+        conversion_stage=output,
+        output_stage_copy=output_copy,
+        selections=selections,
+        fetch_source_bindings=asset_bindings,
+    )
+    assert all(item["reused_seed_count"] == 1 for item in repeated["archives"])
+    assert all(item["reused_fetch_count"] == 3 for item in repeated["archives"])
+    assert _tree_hashes(output) == output_before
+    assert _tree_hashes(stage) == stage_before
+    assert snapshot_hashes(watched) == source_watched_before
+
+    for asset_id, workspace_id in selections.items():
+        store = InternalArchiveSourceStore.open(
+            output_copy / "internal" / "workspaces" / workspace_id
+        )
+        project_id = next(
+            str(item["project_uuid"])
+            for item in first["archives"]
+            if item["asset_id"] == asset_id
+        )
+        seed_count, seeds = store.list_legacy_source_seeds(
+            archive_project_uuid=project_id
+        )
+        fetch_count, fetches = store.list_legacy_fetch_records(
+            archive_project_uuid=project_id
+        )
+        assert seed_count == 1 and seeds[0].source_id is not None
+        assert fetch_count == 3
+        by_id = {item.id: item for item in fetches}
+        assert by_id[1].charset_hint == "legacy-charset"
+        assert by_id[1].capture_id == by_id[2].capture_id
+        assert by_id[3].status == "failed"
+        assert by_id[3].source_id is None and by_id[3].capture_id is None
+        assert store.list_captures()[0] == 1
+
+    assert _tree_hashes(output) == output_before
+
+
+def test_legacy_history_import_rejects_wrong_raw_crosswalk_key_read_only(
+    tmp_path: Path,
+) -> None:
+    stage, selections, _watched = _legacy_source_history_stage(tmp_path)
+    output = tmp_path / "b2"
+    apply_conversion(source_stage=stage, output_stage=output, selections=selections)
+    output_copy = tmp_path / "copy"
+    shutil.copytree(output, output_copy)
+    for ledger_path in (
+        output / "migration-ledger.sqlite3",
+        output_copy / "migration-ledger.sqlite3",
+    ):
+        with closing(sqlite3.connect(ledger_path)) as ledger:
+            row = ledger.execute(
+                "SELECT workspace_id, archive_uuid, legacy_pk_json "
+                "FROM row_crosswalk WHERE source_table='raw_artifacts' LIMIT 1"
+            ).fetchone()
+            assert row is not None
+            ledger.execute(
+                """UPDATE row_crosswalk SET target_key_json = ?
+                   WHERE workspace_id = ? AND archive_uuid = ?
+                     AND source_table = 'raw_artifacts' AND legacy_pk_json = ?""",
+                (json.dumps("0" * 64), *row),
+            )
+            ledger.commit()
+    original_before = _tree_hashes(output)
+    with pytest.raises(ConversionError) as error:
+        import_legacy_source_history_stage(
+            source_stage=stage,
+            conversion_stage=output,
+            output_stage_copy=output_copy,
+            selections=selections,
+            fetch_source_bindings={asset_id: {1: 1} for asset_id in selections},
+        )
+    assert error.value.code == "history_ledger_row_mismatch"
+    assert _tree_hashes(output) == original_before
 
 
 def test_stage_conversion_projects_exact_raw_and_keeps_legacy_lineage(

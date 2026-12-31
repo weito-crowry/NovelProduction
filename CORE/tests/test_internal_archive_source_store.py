@@ -184,7 +184,7 @@ def test_v2_store_migrates_owner_scope_only_when_opened_for_initialization(
     reopened = InternalArchiveSourceStore.open(store.root)
 
     with closing(sqlite3.connect(reopened.database_path)) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
         columns = {
             str(row[1]) for row in connection.execute("PRAGMA table_info(sources)")
         }
@@ -297,7 +297,7 @@ def test_open_rejects_store_with_unsupported_schema_version(tmp_path: Path) -> N
     store = _store(tmp_path)
     with closing(sqlite3.connect(store.database_path)) as connection:
         with connection:
-            connection.execute("PRAGMA user_version = 4")
+            connection.execute("PRAGMA user_version = 5")
 
     with pytest.raises(InternalArchiveStoreSchemaError):
         InternalArchiveSourceStore.open(store.root)

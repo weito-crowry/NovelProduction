@@ -503,7 +503,7 @@ def test_parse_run_reads_reject_unsupported_source_schema_without_changes(
     source_store = InternalArchiveSourceStore.initialize(workspace)
     parse_store = InternalArchivePostParseStore.initialize(workspace)
     with closing(sqlite3.connect(source_store.database_path)) as connection:
-        connection.execute("PRAGMA user_version = 4")
+        connection.execute("PRAGMA user_version = 5")
         connection.commit()
     before = source_store.database_path.read_bytes()
 

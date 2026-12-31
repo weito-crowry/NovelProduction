@@ -53,6 +53,8 @@ from novel_api.integrated_project_registry_service import (
 )
 from novel_api.project_registry import ProjectNotFoundError, ProjectRegistry
 
+_SOURCE_STORE_API_SUPPORTED_SCHEMA_VERSIONS = frozenset({3, 4})
+
 
 class IntegratedArchiveScopeError(RuntimeError):
     """An integrated identity does not own the requested Archive or Novel scope."""
@@ -178,7 +180,12 @@ class IntegratedArchiveApplicationService:
             raise ArchiveInitializationRequiredError(
                 "the internal Archive source store schema is unavailable"
             ) from error
-        if version is None or version[0] != 3:
+        # This probe stays read-only. Writable source-store open applies the
+        # supported v3-to-v4 migration after this compatibility check.
+        if (
+            version is None
+            or version[0] not in _SOURCE_STORE_API_SUPPORTED_SCHEMA_VERSIONS
+        ):
             raise ArchiveInitializationRequiredError(
                 "the internal Archive source store requires explicit initialization"
             )
