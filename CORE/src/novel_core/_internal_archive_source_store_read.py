@@ -8,6 +8,8 @@ from contextlib import closing
 from novel_core._internal_archive_source_store_support import (
     InternalArchiveSource,
     InternalArchiveStoreSchemaError,
+    LegacyFetchRecord,
+    LegacySourceSeedRecord,
     RawArtifact,
     SourceCapture,
     SourceCaptureRecord,
@@ -24,6 +26,10 @@ class _InternalArchiveSourceStoreReader:
     """Read source metadata through the store's existing connection policy."""
 
     def _connect(self) -> sqlite3.Connection:
+        raise NotImplementedError
+
+    @property
+    def workspace_id(self) -> str:
         raise NotImplementedError
 
     def get_source(
@@ -210,6 +216,102 @@ class _InternalArchiveSourceStoreReader:
         capture = _capture_from_row(capture_row, artifact)
         return SourceCaptureRecord(source, capture)
 
+    def list_legacy_source_seeds(
+        self,
+        *,
+        archive_project_uuid: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[int, tuple[LegacySourceSeedRecord, ...]]:
+        """List legacy seeds inside this internal workspace in stable ID order."""
+        _validate_page(limit, offset)
+        project_uuid = (
+            None
+            if archive_project_uuid is None
+            else _canonical_uuid(archive_project_uuid, "archive_project_uuid")
+        )
+        clauses = ["archive_workspace_id = ?"]
+        parameters: list[object] = [self.workspace_id]
+        if project_uuid is not None:
+            clauses.append("project_id = ?")
+            parameters.append(project_uuid)
+        where = " WHERE " + " AND ".join(clauses)
+        with closing(self._connect()) as connection:
+            total = connection.execute(
+                "SELECT COUNT(*) FROM legacy_source_seeds" + where, parameters
+            ).fetchone()
+            rows = connection.execute(
+                "SELECT * FROM legacy_source_seeds"
+                + where
+                + " ORDER BY project_id, id LIMIT ? OFFSET ?",
+                (*parameters, limit, offset),
+            ).fetchall()
+        return (
+            0 if total is None else int(total[0]),
+            tuple(_legacy_seed_from_row(row) for row in rows),
+        )
+
+    def get_legacy_source_seed(
+        self, archive_project_uuid: str, legacy_id: int
+    ) -> LegacySourceSeedRecord | None:
+        project_uuid = _canonical_uuid(archive_project_uuid, "archive_project_uuid")
+        _validate_legacy_id(legacy_id)
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                """SELECT * FROM legacy_source_seeds
+                   WHERE archive_workspace_id = ? AND project_id = ? AND id = ?""",
+                (self.workspace_id, project_uuid, legacy_id),
+            ).fetchone()
+        return None if row is None else _legacy_seed_from_row(row)
+
+    def list_legacy_fetch_records(
+        self,
+        *,
+        archive_project_uuid: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[int, tuple[LegacyFetchRecord, ...]]:
+        """List every imported legacy fetch, including failures and seedless rows."""
+        _validate_page(limit, offset)
+        project_uuid = (
+            None
+            if archive_project_uuid is None
+            else _canonical_uuid(archive_project_uuid, "archive_project_uuid")
+        )
+        clauses = ["archive_workspace_id = ?"]
+        parameters: list[object] = [self.workspace_id]
+        if project_uuid is not None:
+            clauses.append("project_id = ?")
+            parameters.append(project_uuid)
+        where = " WHERE " + " AND ".join(clauses)
+        with closing(self._connect()) as connection:
+            total = connection.execute(
+                "SELECT COUNT(*) FROM legacy_fetch_records" + where, parameters
+            ).fetchone()
+            rows = connection.execute(
+                "SELECT * FROM legacy_fetch_records"
+                + where
+                + " ORDER BY project_id, id LIMIT ? OFFSET ?",
+                (*parameters, limit, offset),
+            ).fetchall()
+        return (
+            0 if total is None else int(total[0]),
+            tuple(_legacy_fetch_from_row(row) for row in rows),
+        )
+
+    def get_legacy_fetch_record(
+        self, archive_project_uuid: str, legacy_id: int
+    ) -> LegacyFetchRecord | None:
+        project_uuid = _canonical_uuid(archive_project_uuid, "archive_project_uuid")
+        _validate_legacy_id(legacy_id)
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                """SELECT * FROM legacy_fetch_records
+                   WHERE archive_workspace_id = ? AND project_id = ? AND id = ?""",
+                (self.workspace_id, project_uuid, legacy_id),
+            ).fetchone()
+        return None if row is None else _legacy_fetch_from_row(row)
+
 
 def _validate_page(limit: int, offset: int) -> None:
     if (
@@ -224,3 +326,47 @@ def _validate_page(limit: int, offset: int) -> None:
         or not 0 <= offset <= 1_000_000
     ):
         raise ValueError("offset must be between 0 and 1000000")
+
+
+def _validate_legacy_id(legacy_id: int) -> None:
+    if not isinstance(legacy_id, int) or isinstance(legacy_id, bool) or legacy_id < 1:
+        raise ValueError("legacy_id must be a positive integer")
+
+
+def _legacy_seed_from_row(row: sqlite3.Row) -> LegacySourceSeedRecord:
+    return LegacySourceSeedRecord(
+        str(row["archive_workspace_id"]),
+        str(row["backup_set_id"]),
+        str(row["source_row_sha256"]),
+        int(row["id"]),
+        str(row["project_id"]),
+        str(row["url"]),
+        str(row["kind"]),
+        str(row["created_at"]),
+        None if row["source_id"] is None else str(row["source_id"]),
+    )
+
+
+def _legacy_fetch_from_row(row: sqlite3.Row) -> LegacyFetchRecord:
+    return LegacyFetchRecord(
+        str(row["archive_workspace_id"]),
+        str(row["backup_set_id"]),
+        str(row["source_row_sha256"]),
+        int(row["id"]),
+        str(row["project_id"]),
+        str(row["source_kind"]),
+        None if row["requested_url"] is None else str(row["requested_url"]),
+        None if row["final_url"] is None else str(row["final_url"]),
+        None if row["import_name"] is None else str(row["import_name"]),
+        str(row["started_at"]),
+        str(row["finished_at"]),
+        None if row["http_status"] is None else int(row["http_status"]),
+        None if row["content_type"] is None else str(row["content_type"]),
+        None if row["charset_hint"] is None else str(row["charset_hint"]),
+        None if row["artifact_sha256"] is None else str(row["artifact_sha256"]),
+        str(row["status"]),
+        None if row["error_kind"] is None else str(row["error_kind"]),
+        None if row["error_message"] is None else str(row["error_message"]),
+        None if row["source_id"] is None else str(row["source_id"]),
+        None if row["capture_id"] is None else int(row["capture_id"]),
+    )

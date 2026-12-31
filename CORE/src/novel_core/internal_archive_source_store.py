@@ -13,6 +13,9 @@ from pathlib import Path, PurePosixPath
 from typing import Literal, Protocol
 from uuid import uuid4
 
+from novel_core._internal_archive_source_store_legacy_entry import (
+    _InternalArchiveSourceStoreLegacyMixin,
+)
 from novel_core._internal_archive_source_store_read import (
     _InternalArchiveSourceStoreReader,
 )
@@ -24,6 +27,12 @@ from novel_core._internal_archive_source_store_support import (
     InternalArchiveStoreNotInitializedError,
     InternalArchiveStoreOwnershipError,
     InternalArchiveStoreSchemaError,
+    LegacyFetchRecord,
+    LegacyFetchRecordInput,
+    LegacySourceHistoryConflictError,
+    LegacySourceHistoryImportResult,
+    LegacySourceSeedInput,
+    LegacySourceSeedRecord,
     RawArtifact,
     RawArtifactIntegrityError,
     RawArtifactNotFoundError,
@@ -40,6 +49,7 @@ from novel_core._internal_archive_source_store_support import (
     _datetime_text,
     _migrate_v1_to_v2,
     _migrate_v2_to_v3,
+    _migrate_v3_to_v4,
     _source_from_row,
     _source_identity_key,
     _timestamp,
@@ -58,6 +68,12 @@ __all__ = [
     "InternalArchiveStoreNotInitializedError",
     "InternalArchiveStoreOwnershipError",
     "InternalArchiveStoreSchemaError",
+    "LegacyFetchRecord",
+    "LegacyFetchRecordInput",
+    "LegacySourceHistoryConflictError",
+    "LegacySourceHistoryImportResult",
+    "LegacySourceSeedInput",
+    "LegacySourceSeedRecord",
     "RawArtifact",
     "RawArtifactIntegrityError",
     "RawArtifactNotFoundError",
@@ -89,7 +105,9 @@ def internal_archive_workspace_path(data_root: Path, workspace_id: str) -> Path:
     )
 
 
-class InternalArchiveSourceStore(_InternalArchiveSourceStoreReader):
+class InternalArchiveSourceStore(
+    _InternalArchiveSourceStoreLegacyMixin, _InternalArchiveSourceStoreReader
+):
     """Store local source metadata and immutable raw bytes in one new workspace."""
 
     def __init__(self, workspace_root: Path, *, max_bytes: int) -> None:
@@ -218,6 +236,7 @@ class InternalArchiveSourceStore(_InternalArchiveSourceStoreReader):
                 if not read_only:
                     _migrate_v1_to_v2(connection)
                     _migrate_v2_to_v3(connection)
+                    _migrate_v3_to_v4(connection)
                 _validate_schema(connection)
                 row = connection.execute(
                     "SELECT workspace_id FROM workspace_metadata WHERE singleton = 1"
