@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -80,6 +80,7 @@ def import_legacy_source_history_stage(
     output_stage_copy: Path,
     selections: dict[str, str],
     fetch_source_bindings: Mapping[str, Mapping[int, int]],
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
     """Import source_seeds and fetch_records into an independent B2 stage copy."""
     verified = verify_backup_stage(source_stage)
@@ -205,6 +206,8 @@ def import_legacy_source_history_stage(
                     "shared_capture_count": result.shared_capture_count,
                 }
             )
+            if progress_callback is not None:
+                progress_callback(len(summaries), len(selected))
     if sha256_file(ledger_path)[1] != initial_ledger_hash:
         raise ConversionError("history_source_ledger_changed")
     if sha256_file(copied_ledger_path)[1] != initial_ledger_hash:
