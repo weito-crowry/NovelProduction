@@ -309,14 +309,18 @@ def test_log_path_appends_regular_files_and_rejects_invalid_types(
         progress._open_jsonl_append(symlink)
     with pytest.raises(OSError):
         progress._open_jsonl_append(special)
+
+    source_stage, conversion_stage, _selections, _bindings = _prepared_history_stages(
+        tmp_path
+    )
     with pytest.raises(runner.LegacyHistoryRunError) as failure:
-        runner._log_destination(
-            symlink,
-            tmp_path / "source",
-            tmp_path / "conversion",
-            tmp_path / "copy",
+        runner.run_legacy_source_history_stage(
+            source_stage=source_stage,
+            conversion_stage=conversion_stage,
+            copy_path=tmp_path / "independent-copy",
+            log_path=symlink,
         )
-    assert failure.value.code == "log_path_unavailable"
+    assert failure.value.code == "log_unavailable"
 
 
 def test_runner_refuses_existing_unowned_destination_without_overwriting(
