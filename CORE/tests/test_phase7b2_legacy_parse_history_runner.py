@@ -5,6 +5,7 @@ import json
 import sqlite3
 import time
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -68,22 +69,23 @@ def _stages(
         workspace_root = output / "internal" / "workspaces" / workspace_id
         workspace_root.mkdir(parents=True)
         store_path = workspace_root / "legacy-parse-history.sqlite3"
-        with sqlite3.connect(store_path) as connection:
-            connection.execute("PRAGMA user_version = 1")
-            connection.execute(
-                """CREATE TABLE legacy_parse_history_imports (
-                       singleton INTEGER PRIMARY KEY,
-                       schema_version INTEGER NOT NULL,
-                       workspace_id TEXT NOT NULL,
-                       backup_set_id TEXT NOT NULL,
-                       status TEXT NOT NULL
-                   )"""
-            )
-            connection.execute(
-                "INSERT INTO legacy_parse_history_imports "
-                "VALUES (1, 1, ?, ?, 'complete')",
-                (workspace_id, backup_set_id),
-            )
+        with closing(sqlite3.connect(store_path)) as connection:
+            with connection:
+                connection.execute("PRAGMA user_version = 1")
+                connection.execute(
+                    """CREATE TABLE legacy_parse_history_imports (
+                           singleton INTEGER PRIMARY KEY,
+                           schema_version INTEGER NOT NULL,
+                           workspace_id TEXT NOT NULL,
+                           backup_set_id TEXT NOT NULL,
+                           status TEXT NOT NULL
+                       )"""
+                )
+                connection.execute(
+                    "INSERT INTO legacy_parse_history_imports "
+                    "VALUES (1, 1, ?, ?, 'complete')",
+                    (workspace_id, backup_set_id),
+                )
     (output / "legacy-parse-history-import.json").write_text(
         json.dumps(
             {
