@@ -14,6 +14,7 @@ import pytest
 from _phase6_backup_support import make_evidence, make_fixture, snapshot_hashes
 
 import novel_core.phase6_conversion.legacy_parse_history_rows as history_rows
+import novel_core.phase6_conversion.legacy_parse_history_runner as history_runner
 import novel_core.phase6_conversion.legacy_parse_history_workspace as history_workspace
 from novel_core.phase6_backup import backup_set, restore_stage
 from novel_core.phase6_conversion import (
@@ -731,3 +732,55 @@ def test_legacy_parse_history_schema_rejects_missing_fk_dependency(
         connection.execute("DROP TABLE threads")
         with pytest.raises(ValueError, match="legacy_parse_dependency_missing"):
             validate_legacy_parse_schema(connection)
+
+
+def test_phase7_runner_updates_existing_copy_and_resumes_same_identity(
+    tmp_path: Path,
+) -> None:
+    source_stage, conversion_stage, output_copy, selections, watched, _ = (
+        _prepare_conversion_copy(tmp_path)
+    )
+    source_before = snapshot_hashes(watched)
+    conversion_before = _tree_hashes(conversion_stage)
+    b1_store_paths = tuple(
+        output_copy / "internal" / "workspaces" / workspace_id / "source-store.sqlite3"
+        for workspace_id in selections.values()
+    )
+    b1_store_before = snapshot_hashes(b1_store_paths)
+    log_path = tmp_path / "phase7-runner.jsonl"
+
+    first = history_runner.run_legacy_parse_history_import(
+        source_stage=source_stage,
+        conversion_stage=conversion_stage,
+        copy_path=output_copy,
+        log_path=log_path,
+    )
+    after_first = _tree_hashes(output_copy)
+    resumed = history_runner.run_legacy_parse_history_import(
+        source_stage=source_stage,
+        conversion_stage=conversion_stage,
+        copy_path=output_copy,
+        log_path=log_path,
+    )
+    after_resume = _tree_hashes(output_copy)
+    verified = history_runner.verify_legacy_parse_history_completion(
+        source_stage=source_stage,
+        conversion_stage=conversion_stage,
+        copy_path=output_copy,
+        log_path=log_path,
+    )
+
+    records = [
+        json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert first["status"] == resumed["status"] == "complete"
+    assert first["archive_count"] == resumed["archive_count"] == len(selections)
+    assert first["table_count"] == resumed["table_count"]
+    assert first["row_count"] == resumed["row_count"]
+    assert after_first == after_resume
+    assert verified["validation_scope"] == "completion_markers_only"
+    assert [item["event"] for item in records].count("run_started") == 3
+    assert any(item["event"] == "verify_complete" for item in records)
+    assert snapshot_hashes(watched) == source_before
+    assert _tree_hashes(conversion_stage) == conversion_before
+    assert snapshot_hashes(b1_store_paths) == b1_store_before
