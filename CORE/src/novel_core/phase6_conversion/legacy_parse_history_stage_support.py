@@ -78,9 +78,11 @@ def load_table_operations(
     ledger: sqlite3.Connection,
     selection: ArchiveSelection,
     backup_set_id: str,
+    *,
+    table_order: tuple[str, ...] = LEGACY_PARSE_TABLE_ORDER,
 ) -> tuple[LegacyParseHistoryTableOperation, ...]:
     operations: list[LegacyParseHistoryTableOperation] = []
-    for table in LEGACY_PARSE_TABLE_ORDER:
+    for table in table_order:
         expected_store = (
             PROJECTED_STORE if table == "raw_artifacts" else LEGACY_ONLY_STORE
         )
@@ -186,8 +188,16 @@ def write_stage_state(
     archive_count: int | None = None,
     table_count: int | None = None,
     row_count: int | None = None,
+    state_file: str = LEGACY_PARSE_HISTORY_STATE_FILE,
+    extra_counts: dict[str, int] | None = None,
 ) -> None:
-    path = ensure_safe_child(output_stage, LEGACY_PARSE_HISTORY_STATE_FILE)
+    path = ensure_safe_child(output_stage, state_file)
+    counts = {
+        "archive_count": archive_count,
+        "table_count": table_count,
+        "row_count": row_count,
+        **(extra_counts or {}),
+    }
     if path.exists() or path.is_symlink():
         if not is_regular_file(path):
             raise ConversionError("legacy_parse_state_invalid")
@@ -206,11 +216,7 @@ def write_stage_state(
         if value.get("status") == "complete" and status == "in_progress":
             return
         if value.get("status") == "complete" and status == "complete":
-            if (
-                value.get("archive_count") != archive_count
-                or value.get("table_count") != table_count
-                or value.get("row_count") != row_count
-            ):
+            if any(value.get(key) != count for key, count in counts.items()):
                 raise ConversionError("legacy_parse_completion_counts_mismatch")
     document: dict[str, Any] = {
         "schema_version": LEGACY_PARSE_HISTORY_SCHEMA_VERSION,
@@ -221,13 +227,10 @@ def write_stage_state(
     if status == "complete":
         if archive_count is None or table_count is None or row_count is None:
             raise ConversionError("legacy_parse_completion_counts_missing")
-        document.update(
-            {
-                "archive_count": archive_count,
-                "table_count": table_count,
-                "row_count": row_count,
-            }
-        )
+        for key, count in counts.items():
+            if count is None:
+                raise ConversionError("legacy_parse_completion_counts_missing")
+            document[key] = int(count)
     try:
         atomic_write_json(path, document)
     except (BackupError, OSError, RuntimeError, ValueError, TypeError) as error:

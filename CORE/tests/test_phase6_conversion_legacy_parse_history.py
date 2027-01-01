@@ -12,6 +12,10 @@ from uuid import uuid4
 
 import pytest
 from _phase6_backup_support import make_evidence, make_fixture, snapshot_hashes
+from _phase7b3_classification_support import (
+    add_classification_semantic_schema,
+    insert_classification_semantic_rows,
+)
 
 import novel_core.phase6_conversion.legacy_parse_history_rows as history_rows
 import novel_core.phase6_conversion.legacy_parse_history_runner as history_runner
@@ -291,6 +295,7 @@ def _create_parse_archive(
                 """
             )
         )
+        add_classification_semantic_schema(connection)
         connection.execute("PRAGMA foreign_keys = ON")
         connection.executemany(
             "INSERT INTO projects VALUES (?, ?, ?)",
@@ -461,6 +466,9 @@ def _create_parse_archive(
         connection.execute(
             "INSERT INTO post_references VALUES "
             "(1, 1, 9, 'quote', '>>42', NULL, NULL, NULL, 42)"
+        )
+        insert_classification_semantic_rows(
+            connection, project_uuid=project_uuid, created_at=created_at
         )
         connection.execute("PRAGMA user_version = 7")
         connection.commit()
