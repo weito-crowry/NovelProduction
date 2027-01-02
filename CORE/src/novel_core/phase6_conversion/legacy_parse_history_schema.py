@@ -365,16 +365,19 @@ def install_legacy_history_immutability(connection: sqlite3.Connection) -> None:
 
 
 def copy_legacy_table_schema(
-    source: sqlite3.Connection, target: sqlite3.Connection
+    source: sqlite3.Connection,
+    target: sqlite3.Connection,
+    *,
+    table_order: tuple[str, ...] = LEGACY_PARSE_TABLE_ORDER,
 ) -> None:
-    for table in LEGACY_PARSE_TABLE_ORDER:
+    for table in table_order:
         row = source.execute(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name = ?", (table,)
         ).fetchone()
         if row is None or not isinstance(row[0], str):
             raise ValueError("legacy_parse_table_ddl_missing")
         target.execute(str(row[0]))
-    for table in LEGACY_PARSE_TABLE_ORDER:
+    for table in table_order:
         rows = source.execute(
             "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name = ? "
             "AND sql IS NOT NULL ORDER BY name",
@@ -387,9 +390,12 @@ def copy_legacy_table_schema(
 
 
 def validate_legacy_table_definitions(
-    source: sqlite3.Connection, target: sqlite3.Connection
+    source: sqlite3.Connection,
+    target: sqlite3.Connection,
+    *,
+    table_order: tuple[str, ...] = LEGACY_PARSE_TABLE_ORDER,
 ) -> None:
-    for table in LEGACY_PARSE_TABLE_ORDER:
+    for table in table_order:
         source_table = source.execute(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)
         ).fetchone()

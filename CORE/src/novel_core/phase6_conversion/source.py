@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
@@ -24,6 +25,8 @@ from novel_core.phase6_backup.stage_validation import (
     validate_stage_contents,
 )
 from novel_core.phase6_conversion.models import ArchiveSelection, ConversionError
+
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
 def verify_backup_stage(stage: Path) -> dict[str, Any]:
@@ -60,9 +63,16 @@ def verify_backup_stage(stage: Path) -> dict[str, Any]:
 
 
 def select_archives(
-    verified: dict[str, Any], selections: dict[str, str]
+    verified: dict[str, Any],
+    selections: dict[str, str],
+    *,
+    verify_database_hash: bool = True,
 ) -> tuple[ArchiveSelection, ...]:
-    """Select explicit active archive assets and operator supplied workspace IDs."""
+    """Select explicit active archive assets and operator supplied workspace IDs.
+
+    Callers that verify every selected row against a B2 row crosswalk can reuse
+    the manifest digest without hashing the full archive database again.
+    """
     if not selections:
         raise ConversionError("archive_selection_required")
     stage = verified["stage"]
@@ -104,11 +114,19 @@ def select_archives(
             or database_record.get("source_root_role") != "archive"
         ):
             raise ConversionError("archive_database_manifest_link_invalid")
-        size, digest = sha256_file(database_path)
-        if size != int(
-            database_record.get("size_bytes", -1)
-        ) or digest != database_record.get("sha256"):
-            raise ConversionError("archive_database_hash_mismatch")
+        digest = database_record.get("sha256")
+        expected_size = int(database_record.get("size_bytes", -1))
+        if verify_database_hash:
+            size, actual_digest = sha256_file(database_path)
+            if size != expected_size or actual_digest != digest:
+                raise ConversionError("archive_database_hash_mismatch")
+            digest = actual_digest
+        elif (
+            database_path.stat().st_size != expected_size
+            or not isinstance(digest, str)
+            or _SHA256.fullmatch(digest) is None
+        ):
+            raise ConversionError("archive_database_manifest_identity_invalid")
         inspection = database.get("inspection")
         if not isinstance(inspection, dict) or inspection.get("user_version") != 7:
             raise ConversionError("legacy_archive_schema_not_v7")
@@ -130,7 +148,7 @@ def select_archives(
                 project_uuid=project_uuid,
                 workspace_key=str(database.get("workspace_key", "")),
                 database_path=database_path,
-                database_sha256=digest,
+                database_sha256=str(digest),
                 table_names=table_names,
                 expected_table_counts={
                     str(name): int(count) for name, count in table_counts.items()
