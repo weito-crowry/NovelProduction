@@ -3,6 +3,9 @@
 from novel_core.phase6_conversion.legacy_classification_semantic_history import (
     import_legacy_classification_semantic_history_stage,
 )
+from novel_core.phase6_conversion.legacy_curation_history import (
+    import_legacy_curation_history_stage,
+)
 from novel_core.phase6_conversion.legacy_parse_history import (
     import_legacy_parse_history_stage,
 )
@@ -26,6 +29,7 @@ __all__ = [
     "import_legacy_source_history_stage",
     "import_legacy_parse_history_stage",
     "import_legacy_classification_semantic_history_stage",
+    "import_legacy_curation_history_stage",
     "resume_conversion",
     "verify_backup_stage",
     "verify_conversion_stage",
